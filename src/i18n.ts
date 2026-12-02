@@ -35,17 +35,9 @@ export const loginStrings = {
     en: "You are not logged in.",
     ti: "ኣይኣተኹምን ዘለኹም",
   },
-  logInAs: {
-    en: "Log in as:",
-    ti: "ከምዚ እቶ፡",
-  },
-  btnRefugee: {
-    en: "My Secure Data Place",
-    ti: "ናተይ ውሑስ ማዕኸን መረዳእታ",
-  },
-  btnNgo: {
-    en: "Support Organisation",
-    ti: "ሓጋዚ ትካል",
+  btnLogin: {
+    en: "Log in",
+    ti: "እቶ", // ti: unverified, needs native-speaker check
   },
   footer: {
     en: "To ask help, you can store your emergency data in your Solid Pod, and you choose which organisation may access it, to give you support.",
@@ -276,6 +268,31 @@ export const dashboardStrings = {
   },
   addNewNgo: { en: "Add new NGO", ti: "ሓዱሽ ዘይመንግስታዊ ትካል ወስኽ/ኺ" },
   addNgo: { en: "Add NGO", ti: "ዘይመንግስታዊ ትካል ወስኽ" },
+  // PR1-1 texts. Tigrinya below is unverified and needs a native-speaker check.
+  chooseVerifiedNgo: {
+    en: "Choose a verified NGO…",
+    ti: "ዝተረጋገጸ ዘይመንግስታዊ ትካል ምረጽ…", // ti: unverified, needs native-speaker check
+  },
+  noVerifiedNgos: {
+    en: "No verified NGOs are available right now.",
+    ti: "ሕጂ ዝተረጋገጸ ዘይመንግስታዊ ትካል የለን።", // ti: unverified, needs native-speaker check
+  },
+  allVerifiedNgosAdded: {
+    en: "All verified NGOs are already in your list.",
+    ti: "ኩሎም ዝተረጋገጹ ዘይመንግስታዊ ትካላት ኣብ ዝርዝርካ ኣለዉ።", // ti: unverified, needs native-speaker check
+  },
+  verifiedNgoListUnavailable: {
+    en: "The list of verified NGOs could not be loaded, so no NGO can be added or granted access right now.",
+    ti: "ዝርዝር ዝተረጋገጹ ዘይመንግስታዊ ትካላት ክጽዓን ኣይከኣለን፣ ስለዚ ሕጂ ዝኾነ ትካል ክውሰኽ ወይ ተበጻሕነት ፍቓድ ክወሃቦ ኣይከኣልን።", // ti: unverified, needs native-speaker check
+  },
+  notVerifiedNgo: {
+    en: "Not verified: you can revoke access or remove it, but not grant access.",
+    ti: "ዘይተረጋገጸ፡ ተበጻሕነት ፍቓድ ክትከልክል ወይ ካብ ዝርዝርካ ከተወግዶ ትኽእል ኢኻ፣ ፍቓድ ግን ክትህቦ ኣይትኽእልን።", // ti: unverified, needs native-speaker check
+  },
+  notVerifiedHasAccess: {
+    en: "Not verified, but still has access from an earlier grant. Consider revoking it.",
+    ti: "ዘይተረጋገጸ፡ ግን ካብ ዝሓለፈ ፍቓድ ተበጻሕነት ኣለዎ። ፍቓዱ ክትከልክል ሕሰብ።", // ti: unverified, needs native-speaker check
+  },
   selectAll: { en: "Select All", ti: "ኩሎም ምረጽ/ጺ" },
   deselectAll: { en: "Deselect All", ti: "ኩሎም ኣይትምረጽ/ጺ" },
   deleteSelectedNgos: {
