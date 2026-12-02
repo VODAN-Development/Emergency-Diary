@@ -338,6 +338,26 @@ export const dashboardStrings = {
     en: "This NGO has viewed your data",
     ti: "እዚ ዘይመንግስታዊ ትካል እዚ መረዳእታኻ ሪእዎ ኣሎ",
   },
+  lastSuccessfulRead: {
+    en: "Last successful read:",
+    ti: "Last successful read:",
+  },
+  oldRecordResultUnknown: {
+    en: "Old record, result unknown",
+    ti: "Old record, result unknown",
+  },
+  failedReadAttempts: {
+    en: "Failed read attempts:",
+    ti: "Failed read attempts:",
+  },
+  accessGivenOn: {
+    en: "Access given:",
+    ti: "Access given:",
+  },
+  accessRemovedOn: {
+    en: "Access removed:",
+    ti: "Access removed:",
+  },
   couldNotGrantAccessFor: {
     en: "Could not grant access for:",
     ti: "ተበጻሕነት ፍቓድ ኣይተውሃበን ን:",
