@@ -1,0 +1,19 @@
+# Netlify reads this file automatically, so no build settings need to be entered by hand.
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[[headers]]
+  for = "/clientid.jsonld"
+  [headers.values]
+    Content-Type = "application/ld+json"
+
+# Solid login returns to /redirect, so every path must fall back to the front-end page.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
