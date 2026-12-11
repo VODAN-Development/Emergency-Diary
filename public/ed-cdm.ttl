@@ -1,0 +1,145 @@
+@prefix ed: <https://vodan-development.github.io/Emergency-Diary/ed-cdm.ttl#> .
+@prefix hds: <https://vodan-development.github.io/HDS-Centralized-Common-Data-Model/hds-cdm.ttl#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# Emergency Diary extension of the HDS Centralized Common Data Model.
+#
+# A record uses the central CDM (public/hds/hds-cdm.ttl, a pinned copy of
+# VODAN-Development/HDS-Centralized-Common-Data-Model at commit 70ec36a) wherever
+# a central term has the same meaning and accepts the values the form stores:
+#
+#   <file#record>    a hds:Record ; dcterms:identifier ; dcterms:modified ; hds:describesIncident <file#situation>
+#   <file#situation> a hds:Incident ; dcterms:description ; hds:victimCount ; hds:involves <file#victim> ; hds:hasLocation <file#location>
+#   <file#victim>    a hds:Person (Individual) or hds:VictimGroup (Group) ; hds:actorType "victim" ; dcterms:identifier ; hds:nationality ; hds:groupSize
+#   <file#location>  a hds:LocationAssertion ; hds:locationType hds:reportingLocation ; schema:addressCountry, addressRegion, addressLocality, latitude, longitude ; dcterms:identifier ; rdfs:label
+#
+# The terms below have no central counterpart, or the central term only accepts
+# other values (for example hds:shelterType and hds:ageRange), so they are kept
+# here. They are candidates to propose to the central CDM.
+
+<https://vodan-development.github.io/Emergency-Diary/ed-cdm.ttl>
+    a owl:Ontology ;
+    rdfs:label "Emergency Diary extension of the HDS CDM"@en ;
+    rdfs:comment "Terms specific to the Emergency Diary: a refugee's own record of their current situation, stored privately in their Solid Pod and readable only by NGOs they grant access to."@en ;
+    owl:imports <https://vodan-development.github.io/HDS-Centralized-Common-Data-Model/hds-cdm.ttl> .
+
+# ---- Victim ----
+
+ed:gender a owl:DatatypeProperty ;
+    rdfs:label "gender"@en ;
+    rdfs:comment "The gender of the person, as the person chooses to state it: Female, Male, Other or Prefer not to say."@en ;
+    rdfs:range xsd:string .
+
+ed:age a owl:DatatypeProperty ;
+    rdfs:label "age"@en ;
+    rdfs:comment "The age of the person in years. Not hds:ageRange, which takes age bands."@en ;
+    rdfs:range xsd:integer .
+
+ed:groupNationalities a owl:DatatypeProperty ;
+    rdfs:label "group nationalities"@en ;
+    rdfs:comment "The nationalities of the members of a group, separated by semicolons. Kept apart from hds:nationality, which the form uses for the person filling in the record."@en ;
+    rdfs:range xsd:string .
+
+ed:groupGenders a owl:DatatypeProperty ;
+    rdfs:label "group genders"@en ;
+    rdfs:comment "The genders of the members of a group, as free text. Not the central gender counts, which the form does not ask for."@en ;
+    rdfs:range xsd:string .
+
+ed:groupAges a owl:DatatypeProperty ;
+    rdfs:label "group ages"@en ;
+    rdfs:comment "The ages of the members of a group, as free text. Not hds:ageRange, which takes age bands."@en ;
+    rdfs:range xsd:string .
+
+ed:healthStatus a owl:DatatypeProperty ;
+    rdfs:label "health condition"@en ;
+    rdfs:comment "A free-text description of the victim's health."@en ;
+    rdfs:range xsd:string .
+
+# ---- Location ----
+
+ed:village a owl:DatatypeProperty ;
+    rdfs:label "village"@en ;
+    rdfs:comment "The village where the victim is now. Country, region and town use schema:addressCountry, schema:addressRegion and schema:addressLocality."@en ;
+    rdfs:range xsd:string .
+
+ed:campType a owl:DatatypeProperty ;
+    rdfs:label "type of location"@en ;
+    rdfs:comment "The kind of place: Refugee/IDP camp, or Human Trafficking/Smuggling camp. The values do not match hds:shelterType."@en ;
+    rdfs:range xsd:string .
+
+# ---- Situation (on the hds:Incident) ----
+
+ed:accommodation a owl:DatatypeProperty ;
+    rdfs:label "accommodation"@en ;
+    rdfs:comment "The kind of place where the victim is staying: House, Apartment, Tent or No accommodation. The values do not match hds:shelterType."@en ;
+    rdfs:range xsd:string .
+
+ed:accommodationNeeds a owl:DatatypeProperty ;
+    rdfs:label "needs"@en ;
+    rdfs:comment "The kinds of help the victim needs, for example Health, Shelter or Protection, separated by semicolons."@en ;
+    rdfs:range xsd:string .
+
+ed:needsDescription a owl:DatatypeProperty ;
+    rdfs:label "description of needs"@en ;
+    rdfs:comment "A free-text description of the victim's needs."@en ;
+    rdfs:range xsd:string .
+
+ed:trauma a owl:DatatypeProperty ;
+    rdfs:label "visible injuries"@en ;
+    rdfs:comment "The visible injuries the victim reports, separated by semicolons."@en ;
+    rdfs:range xsd:string .
+
+ed:captivityStatus a owl:DatatypeProperty ;
+    rdfs:label "captivity status"@en ;
+    rdfs:comment "Whether the victim is held captive: Yes or No."@en ;
+    rdfs:range xsd:string .
+
+ed:captivityDetail a owl:DatatypeProperty ;
+    rdfs:label "captivity detail"@en ;
+    rdfs:comment "A free-text description of the captivity, if the victim is held captive."@en ;
+    rdfs:range xsd:string .
+
+ed:helpReasons a owl:DatatypeProperty ;
+    rdfs:label "reasons for help"@en ;
+    rdfs:comment "Why the victim needs help, for example abducted, threatened or extorted, separated by semicolons."@en ;
+    rdfs:range xsd:string .
+
+ed:extraInfo a owl:DatatypeProperty ;
+    rdfs:label "extra information"@en ;
+    rdfs:comment "Any other information the refugee thinks the NGO should know."@en ;
+    rdfs:range xsd:string .
+
+ed:evidenceUrls a owl:DatatypeProperty ;
+    rdfs:label "evidence photos"@en ;
+    rdfs:comment "Links to the photos the refugee uploaded to private/evidence/ in their Pod, separated by semicolons."@en ;
+    rdfs:range xsd:string .
+
+# ---- Contact (on the hds:Incident) ----
+
+ed:contactPhoneSelf a owl:DatatypeProperty ;
+    rdfs:label "contact number"@en ;
+    rdfs:comment "The victim's own phone number."@en ;
+    rdfs:range xsd:string .
+
+ed:contactPhoneTrusted a owl:DatatypeProperty ;
+    rdfs:label "alternative contact number"@en ;
+    rdfs:comment "The phone number of someone who knows the victim."@en ;
+    rdfs:range xsd:string .
+
+ed:contactMessenger a owl:DatatypeProperty ;
+    rdfs:label "messenger contact"@en ;
+    rdfs:comment "A messenger account of the victim, such as WhatsApp or Signal."@en ;
+    rdfs:range xsd:string .
+
+ed:contactOtherHandles a owl:DatatypeProperty ;
+    rdfs:label "other handles"@en ;
+    rdfs:comment "Other social media handles of the victim, such as Instagram or X."@en ;
+    rdfs:range xsd:string .
+
+ed:contactRequest a owl:DatatypeProperty ;
+    rdfs:label "request to contact"@en ;
+    rdfs:comment "Whom the refugee wants the NGO to contact for them, and how."@en ;
+    rdfs:range xsd:string .

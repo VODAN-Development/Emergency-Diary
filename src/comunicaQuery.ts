@@ -1,9 +1,5 @@
 import { QueryEngine } from "@comunica/query-sparql";
-import {
-  fetchAndParseOntology,
-  expandProperty,
-  generateSparqlPrefixes,
-} from "./ontologyParser";
+import { bindingToRefugeeData, recordPatterns, recordSelect, sparqlString } from "./recordQuery";
 import type { Bindings } from "@comunica/types";
 
 export type SolidFetch = typeof fetch;
@@ -85,177 +81,28 @@ export async function queryRefugeeData(
   filters: QueryFilters = {},
 ): Promise<RefugeeDataWithSource[]> {
   const results: RefugeeDataWithSource[] = [];
-  const mapping = await fetchAndParseOntology();
-  const prefixes = generateSparqlPrefixes(mapping.prefixes);
 
   for (const source of emergencyFileUrls) {
     if (!source || source.trim() === "") continue;
 
-    const countryProp = expandProperty("hds:country", mapping);
-    const townProp = expandProperty("hds:town", mapping);
-    const locationTypeProp = expandProperty("hds:locationType", mapping);
-    const nationalityProp = expandProperty("hds:nationality", mapping);
-    const accommodationProp = expandProperty("hds:accommodation", mapping);
-    const needsProp = expandProperty("hds:needs", mapping);
-    const ageProp = expandProperty("hds:age", mapping);
-    const numVictimsProp = expandProperty("hds:number", mapping);
-    const recordDateProp = expandProperty("hds:updatedAt", mapping);
-    const victimCategoryProp = expandProperty("hds:category", mapping);
-    const stateProp = expandProperty("hds:state", mapping);
-    const villageProp = expandProperty("hds:village", mapping);
-    const locationNameProp = expandProperty("hds:locationName", mapping);
-    const captivityStatusProp = expandProperty("hds:captivityStatus", mapping);
-    const genderProp = expandProperty("hds:gender", mapping);
-    const helpReasonsProp = expandProperty("hds:helpReasons", mapping);
-
-    //************************************************************************* */
-    const traumaProp = expandProperty("hds:trauma", mapping);
-    const healthStatusProp = expandProperty("hds:healthStatus", mapping);
-    const captivityDetailProp = expandProperty("hds:CaptivityDetail", mapping);
-    //************************************************************************ */
-
-    const locationBlock = filters.country
-      ? `?loc ${countryProp} "${filters.country}" . BIND("${filters.country}" AS ?country)`
-      : `OPTIONAL { ?loc ${countryProp} ?country . }`;
-
-    const situationBlock = filters.need
-      ? `?sit ${needsProp} "${filters.need}" . BIND("${filters.need}" AS ?accommodationNeeds)`
-      : `OPTIONAL { ?sit ${needsProp} ?accommodationNeeds . }`;
+    const filtersSparql = [
+      filters.country ? `FILTER(?country = ${sparqlString(filters.country)})` : "",
+      filters.need ? `FILTER(CONTAINS(STR(?accommodationNeeds), ${sparqlString(filters.need)}))` : "",
+    ].join("\n    ");
 
     const query = `
-      ${prefixes}
-      SELECT ?country ?town ?nationality ?locationType ?accommodation
-                 ?accommodationNeeds ?age ?numberOfVictims ?recordDate
-                 ?victimCategory ?state ?village ?locationName ?captivityStatus
-                 ?gender ?helpReasons ?evidenceUrls
-                 ?trauma ?healthStatus ?CaptivityDetail
-          WHERE {
-
-        ${locationBlock}
-        OPTIONAL { ?loc ${townProp} ?town . }
-        OPTIONAL { ?loc ${locationTypeProp} ?locationType . }
-        OPTIONAL { ?loc ${stateProp} ?state . }
-        OPTIONAL { ?loc ${villageProp} ?village . }
-        OPTIONAL { ?loc ${locationNameProp} ?locationName . }
-
-        OPTIONAL {
-          ?vic a hds:Victim .
-          ?vic ${nationalityProp} ?nationality .
-        }
-        OPTIONAL {
-          ?vic a hds:Victim .
-          ?vic ${ageProp} ?age .
-        }
-        OPTIONAL {
-          ?vic a hds:Victim .
-          ?vic ${genderProp} ?gender .
-        }
-
-        OPTIONAL {
-          ?vic a hds:Victim .
-          ?vic ${victimCategoryProp} ?victimCategory .
-        }
-
-        OPTIONAL {
-          ?vic ${numVictimsProp} ?numberOfVictims .
-        }
-        OPTIONAL {
-          ?rec ${recordDateProp} ?recordDate .
-        }
-
-        ${situationBlock}
-        OPTIONAL {
-          ?sit a hds:Situation .
-          ?sit ${accommodationProp} ?accommodation .
-        }
-        OPTIONAL {
-          ?sit a hds:Situation .
-          ?sit ${needsProp} ?accommodationNeeds .
-        }
-        OPTIONAL {
-          ?sit a hds:Situation .
-          ?sit ${helpReasonsProp} ?helpReasons .
-        }
-        OPTIONAL {
-          ?sit a hds:Situation .
-          ?sit <http://example.org/ns#evidenceUrls> ?evidenceUrls .
-        }
-
-        OPTIONAL {
-          ?sit a hds:Situation .
-          ?sit ${captivityStatusProp} ?captivityStatus .
-        }
-           OPTIONAL {
-  ?vic a hds:Victim .
-  ?vic ${healthStatusProp} ?healthStatus .
-}
-
-OPTIONAL {
-  ?sit a hds:Situation .
-  ?sit ${traumaProp} ?trauma .
-}
-
-OPTIONAL {
-  ?sit a hds:Situation .
-  ?sit ${captivityDetailProp} ?CaptivityDetail .
-}
-      }
-      LIMIT 1
-    `;
+  SELECT ${recordSelect()}
+  WHERE {
+    ${recordPatterns(source)}
+    ${filtersSparql}
+  }
+  LIMIT 1
+`;
 
     try {
-      //console.log(`[Standard Query] Executing query on ${source}:`, query);
-      const fileResults = await executeQuery(
-        query,
-        [source],
-        fetch,
-        (binding: Bindings) => {
-          //console.log(`[Standard Query] Raw binding for ${source}:`, binding.toString());
-          return {
-            country: binding.get("country")?.value,
-            town: binding.get("town")?.value,
-            nationality: binding.get("nationality")?.value,
-            locationType: binding.get("locationType")?.value,
-            accommodation: binding.get("accommodation")?.value,
-            accommodationNeeds: binding.get("accommodationNeeds")?.value,
-            age: (() => {
-              const ageLiteral = binding.get("age");
-              return ageLiteral ? parseInt(ageLiteral.value, 10) : undefined;
-            })(),
-            numberOfVictims: (() => {
-              const victimsLiteral = binding.get("numberOfVictims");
-              return victimsLiteral
-                ? parseInt(victimsLiteral.value, 10)
-                : undefined;
-            })(),
-            recordDate: binding.get("recordDate")?.value,
-            victimCategory: binding.get("victimCategory")?.value,
-            state: binding.get("state")?.value,
-            village: binding.get("village")?.value,
-            locationName: binding.get("locationName")?.value,
-            captivityStatus: binding.get("captivityStatus")?.value,
-            gender: binding.get("gender")?.value,
-            helpReasons: binding.get("helpReasons")?.value,
-            evidenceUrls: binding.get("evidenceUrls")?.value,
-
-            // ==========================================
-            // 🆕 NEW VARIABLES MAPPING START
-            // ==========================================
-            trauma: binding.get("trauma")?.value,
-            healthStatus: binding.get("healthStatus")?.value,
-            CaptivityDetail: binding.get("CaptivityDetail")?.value,
-            // ==========================================
-            // 🆕 NEW VARIABLES MAPPING END
-          };
-        },
-      );
-
+      const fileResults = await executeQuery(query, [source], fetch, bindingToRefugeeData);
       if (fileResults.length > 0) {
-        const resultWithSource: RefugeeDataWithSource = {
-          ...fileResults[0],
-          sourceUrl: source,
-        };
-        results.push(resultWithSource);
+        results.push({ ...fileResults[0], sourceUrl: source });
       }
     } catch (err) {
       console.error(`Error querying file ${source}:`, err);

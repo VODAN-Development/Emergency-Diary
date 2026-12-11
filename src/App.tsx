@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from "react";
-import type { ChangeEvent } from "react";
+import type { ChangeEvent, CSSProperties } from "react";
 
 import { initSession, login, logout, isLoggedIn, getWebId } from "./auth";
 import {
@@ -7,8 +7,12 @@ import {
   loadEmergencyData,
   saveNgoList,
   loadNgoList,
+  ensureEvidenceUrlsPresent,
+  mergeEvidenceUrls,
+  upgradeEmergencyRecord,
 } from "./solidDatanew";
-import { loadOntology, getOntologyStore } from "./cdmnew";
+import { loadOntology, getOntologyStore } from "./ontologyLoader";
+import { CLASSES, DCTERMS, ED, FIELDS, HDS, LINKS, SCHEMA, VICTIM_CLASSES, type RecordNode } from "./cdmTerms";
 import type { EmergencyData } from "./solidDatanew";
 import * as $rdf from "rdflib";
 
@@ -20,16 +24,35 @@ import {
   getUrl,
   getUrlAll,
   getStringNoLocale,
-  createSolidDataset,
-  saveSolidDatasetAt,
   universalAccess,
 } from "@inrupt/solid-client";
 import { solidFetch } from "./auth";
-import { getEmergencyAccess, makeEmergencyPrivate } from "./accessControl";
+import { checkGrantReadable, type GrantReadStatus } from "./grantCheck";
+import {
+  isTrustedNgo,
+  loadTrustedNgos,
+  roleForWebId,
+  type TrustedNgo,
+  type UserRole,
+} from "./trustedNgos";
+import { getAgentsWithRecordAccess, getEmergencyAccess } from "./accessControl";
 import {
   grantAccessToSelectedNGOs,
   revokeAccessFromSelectedNGOs,
+  ensurePrivateContainer,
+  ensureSecureNgoInbox,
 } from "./accessControl";
+import { stripImageMetadata, randomEvidenceFileName } from "./imageUtils";
+import { migrateLegacyPublicData } from "./migrateLegacyData";
+import {
+  getNgoLogUrl,
+  appendLogEntry,
+  outcomeFromStatus,
+  loadNgoLogSummaries,
+  upgradeOldAccessLog,
+  type LogOutcome,
+  type NgoLogSummary,
+} from "./accessLog";
 
 import { COUNTRIES } from "./countries";
 import { NATIONALITIES } from "./nationalities";
@@ -71,13 +94,11 @@ ChartJS.register(
 const RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 const EX = "https://example.org/ns#";
 
-const ACCESS_LOG_NS = "http://example.org/ns/access#";
-const ACCESS_LOG_FILE = "private/ngo-access-log.ttl";
-
 type NgoGrant = {
   refugeeWebId: string;
   emergencyFileUrl: string;
   grantedAt: string;
+  readStatus: GrantReadStatus;
 };
 
 type CdmTermDoc = {
@@ -95,69 +116,53 @@ type CdmDocs = {
 };
 
 const RDFS_NS = "http://www.w3.org/2000/01/rdf-schema#";
-const CDM_NS = "https://datarefuge.org/cdm-cdm#";
+
+// Terms from outside the CDM files that records reuse, described here because
+// their own vocabularies are not loaded.
+const REUSED_TERM_DOCS: Record<string, string> = {
+  [DCTERMS + "identifier"]: "An identifier: REC-, VIC- or LOC- followed by a timestamp.",
+  [DCTERMS + "modified"]: "The date the record was last saved.",
+  [DCTERMS + "description"]: "A free-text description of the current situation.",
+  [SCHEMA + "addressCountry"]: "The country where the victim is now.",
+  [SCHEMA + "addressRegion"]: "The state or region where the victim is now.",
+  [SCHEMA + "addressLocality"]: "The town or city where the victim is now.",
+  [SCHEMA + "latitude"]: "GPS latitude in decimal degrees, only if the refugee shares their position.",
+  [SCHEMA + "longitude"]: "GPS longitude in decimal degrees, only if the refugee shares their position.",
+  [RDFS_NS + "label"]: "The name of the place, for example the name of a camp.",
+};
+
+function prefixedName(iri: string): string {
+  for (const [prefix, ns] of [["hds", HDS], ["ed", ED], ["schema", SCHEMA], ["dcterms", DCTERMS], ["rdfs", RDFS_NS]]) {
+    if (iri.startsWith(ns)) return `${prefix}:${iri.slice(ns.length)}`;
+  }
+  return iri;
+}
 
 function buildCdmDocsFromStore(store: $rdf.IndexedFormula): CdmDocs {
   const RDFS_LABEL = $rdf.sym(RDFS_NS + "label");
   const RDFS_COMMENT = $rdf.sym(RDFS_NS + "comment");
 
-  
-
-  function getDoc(localName: string): CdmTermDoc {
-    const subject = $rdf.sym(CDM_NS + localName);
+  function getDoc(iri: string): CdmTermDoc {
+    const subject = $rdf.sym(iri);
     const labelNode = store.any(subject, RDFS_LABEL, null);
     const commentNode = store.any(subject, RDFS_COMMENT, null);
-
+    const localName = prefixedName(iri);
     const label = labelNode ? (labelNode.value as string) : localName;
-    const comment = commentNode ? (commentNode.value as string) : "";
+    const comment = commentNode ? (commentNode.value as string) : (REUSED_TERM_DOCS[iri] ?? "");
     return { localName, label, comment };
   }
 
-  return {
-    classes: ["Record", "Victim", "Location", "Situation"].map(getDoc),
-    record: ["id", "updatedAt"].map(getDoc),
-    victim: [
-      "victimId",
-      "category",
-      "number",
-      "nationality",
-      "gender",
-      "age",
-      "groupGenders",
-      "groupAges",
-      "groupNationalities",
-    ].map(getDoc),
-    location: [
-      "country",
-      "state",
-      "town",
-      "village",
-      "latitude",
-      "longitude",
-      "locationId",
-      "locationName",
-      "locationType",
-    ].map(getDoc),
-    situation: [
-      "description",
-      "accommodation",
-      "accommodationNeeds",
-      "needsDescription",
-      "captivityStatus",
+  const fieldsOf = (node: RecordNode) => [
+    ...new Set(Object.values(FIELDS).filter((t) => t.node === node).map((t) => t.predicate)),
+  ];
 
-      //=============================
-      "CaptivityDetail",
-      "trauma",        // NEW: Visible injuries
-      "healthStatus",   // NEW: Health condition
-      //=============================
-      "helpReasons",
-      "extraInfo",
-      "contactPhoneSelf",
-      "contactPhoneTrusted",
-      "contactMessenger",
-      "contactOtherHandle",
-      "contactRequest",
-    ].map(getDoc),
+  return {
+    classes: [CLASSES.record, CLASSES.situation, VICTIM_CLASSES.Individual,
+      VICTIM_CLASSES.Group, CLASSES.location].map(getDoc),
+    record: [LINKS.describesIncident, ...fieldsOf("record")].map(getDoc),
+    victim: [LINKS.actorType, ...fieldsOf("victim"), LINKS.groupSize].map(getDoc),
+    location: [LINKS.locationType, ...fieldsOf("location")].map(getDoc),
+    situation: [LINKS.involves, LINKS.hasLocation, ...fieldsOf("situation")].map(getDoc),
   };
 }
 
@@ -352,100 +357,31 @@ function generateId(prefix: string): string {
 }
 
 function getPodBaseFromEmergencyUrl(emergencyFileUrl: string): string | null {
-  const marker = "/public/emergency.ttl";
+  const marker = "/private/emergency.ttl";
   const index = emergencyFileUrl.indexOf(marker);
   if (index === -1) return null;
 
   return emergencyFileUrl.slice(0, index + 1);
 }
 
-async function logNgoViewFromNgo(emergencyFileUrl: string, ngoWebId: string) {
-  try {
-    const podBase = getPodBaseFromEmergencyUrl(emergencyFileUrl);
-    if (!podBase || !ngoWebId) return;
+async function logNgoRead(
+  emergencyFileUrl: string,
+  ngoWebId: string,
+  outcome: LogOutcome,
+  status?: number,
+): Promise<boolean> {
+  const podBase = getPodBaseFromEmergencyUrl(emergencyFileUrl);
+  if (!podBase || !ngoWebId) return false;
 
-    const logUrl = `${podBase}${ACCESS_LOG_FILE}`;
-
-    let ttlContent = "";
-    try {
-      const res = await solidFetch(logUrl);
-      if (res.ok) {
-        ttlContent = await res.text();
-      }
-    } catch {
-      // file might not exist yet – that's fine
-    }
-
-    const store = $rdf.graph();
-    if (ttlContent) {
-      try {
-        $rdf.parse(ttlContent, store, logUrl, "text/turtle");
-      } catch (e) {
-        console.error("Failed to parse existing NGO access log:", e);
-      }
-    }
-
-    const RDF_TYPE = $rdf.sym(
-      "http://www.w3.org/1999/02/22-rdf-syntax-ns#type",
-    );
-    const LOG_CLASS = $rdf.sym(ACCESS_LOG_NS + "AccessLog");
-    const HAS_ENTRY = $rdf.sym(ACCESS_LOG_NS + "hasEntry");
-    const VIEWED_BY = $rdf.sym(ACCESS_LOG_NS + "viewedBy");
-    const VIEWED_AT = $rdf.sym(ACCESS_LOG_NS + "viewedAt");
-
-    const logNode = $rdf.sym(logUrl + "#log");
-    store.add(logNode, RDF_TYPE, LOG_CLASS);
-
-    const entryNode = $rdf.sym(logUrl + "#entry-" + Date.now());
-    store.add(logNode, HAS_ENTRY, entryNode);
-    store.add(entryNode, VIEWED_BY, $rdf.literal(ngoWebId));
-    store.add(entryNode, VIEWED_AT, $rdf.literal(new Date().toISOString()));
-
-    const serialized = $rdf.serialize(null, store, logUrl, "text/turtle");
-    await solidFetch(logUrl, {
-      method: "PUT",
-      headers: { "Content-Type": "text/turtle" },
-      body: serialized,
-    });
-  } catch (e) {
-    console.error("Failed to log NGO view:", e);
-  }
-}
-
-async function loadNgoViewStatusForRefugee(
-  podBaseUrl: string,
-): Promise<Record<string, boolean>> {
-  const fileUrl = `${podBaseUrl}${ACCESS_LOG_FILE}`;
-  let ttlContent = "";
-  try {
-    const response = await solidFetch(fileUrl);
-    if (!response.ok) {
-      return {};
-    }
-    ttlContent = await response.text();
-  } catch {
-    return {};
-  }
-
-  const store = $rdf.graph();
-  try {
-    $rdf.parse(ttlContent, store, fileUrl, "text/turtle");
-  } catch (e) {
-    console.error("Failed to parse NGO access log:", e);
-    return {};
-  }
-
-  const VIEWED_BY = $rdf.sym(ACCESS_LOG_NS + "viewedBy");
-  const map: Record<string, boolean> = {};
-
-  const statements = store.statementsMatching(null, VIEWED_BY, null);
-  statements.forEach((st) => {
-    if (st.object && st.object.termType === "Literal") {
-      map[st.object.value] = true;
-    }
-  });
-
-  return map;
+  const logUrl = getNgoLogUrl(podBase, ngoWebId);
+  return appendLogEntry(
+    logUrl,
+    ngoWebId,
+    "Read",
+    outcome,
+    emergencyFileUrl,
+    status,
+  );
 }
 
 function getPodBaseFromWebId(webId: string): string {
@@ -467,6 +403,65 @@ function requestGPS(): Promise<GeolocationCoordinates> {
       (err) => reject(err)
     );
   });
+}
+
+// Evidence photos are stored privately (PR0-2), so a plain <img src="..."> is
+// unauthenticated and gets a 401. Fetch the bytes with the logged-in session's
+// fetch instead and display them via a local blob URL, revoked on unmount/
+// URL change so we don't leak object URLs.
+function PrivateImage({
+  url,
+  alt,
+  style,
+}: {
+  url: string;
+  alt: string;
+  style?: CSSProperties;
+}) {
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let localObjectUrl: string | null = null;
+    let cancelled = false;
+
+    (async () => {
+      setFailed(false);
+      setObjectUrl(null);
+      try {
+        const response = await solidFetch(url);
+        if (!response.ok) {
+          throw new Error(`${response.status} ${response.statusText}`);
+        }
+        const blob = await response.blob();
+        if (cancelled) return;
+        localObjectUrl = URL.createObjectURL(blob);
+        setObjectUrl(localObjectUrl);
+      } catch (e) {
+        console.warn("Could not load private evidence photo", url, e);
+        if (!cancelled) setFailed(true);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (localObjectUrl) URL.revokeObjectURL(localObjectUrl);
+    };
+  }, [url]);
+
+  if (failed) {
+    return (
+      <span style={{ fontSize: 12, color: "#999", ...style }}>
+        Image unavailable
+      </span>
+    );
+  }
+  if (!objectUrl) {
+    return (
+      <span style={{ fontSize: 12, color: "#999", ...style }}>Loading…</span>
+    );
+  }
+  return <img src={objectUrl} alt={alt} style={style} />;
 }
 
 export default function App() {
@@ -706,30 +701,77 @@ setEmergencyData((prev) => ({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [role, setRole] = useState<"refugee" | "ngo">(() => {
-    if (typeof window !== "undefined") {
-      const stored = window.localStorage.getItem("userRole");
-      if (stored === "refugee" || stored === "ngo") {
-        return stored;
-      }
-    }
-    return "refugee";
-  });
+  // PR1-1: the role is derived from the logged-in WebID (see the session
+  // effect below), never chosen by the user or read from localStorage.
+  const [role, setRole] = useState<UserRole>("refugee");
+  // PR1-1: the trusted NGO list; null while not loaded or if it failed to load.
+  const [verifiedNgos, setVerifiedNgos] = useState<TrustedNgo[] | null>(null);
+  // The user must agree to the consent and disclaimer before logging in.
+  const [consentGiven, setConsentGiven] = useState(false);
+  // Pod whose saved NGO list has been loaded. The list is only auto-saved for
+  // that Pod, so an empty list in memory never overwrites the saved one.
+  const [ngoListLoadedFor, setNgoListLoadedFor] = useState<string | null>(null);
 
   type EnrichedRefugeeData = RefugeeData & {
     refugeeWebId?: string;
     emergencyFileUrl?: string;
   };
 
-  async function logViewsForAllGrants(grants: NgoGrant[], ngoWebId: string) {
+  async function logQueryAttempts(grants: NgoGrant[], ngoWebId: string) {
     for (const g of grants) {
-      try {
-        if (g.emergencyFileUrl) {
-          await logNgoViewFromNgo(g.emergencyFileUrl, ngoWebId);
-        }
-      } catch (e) {
-        console.warn("Failed to log query view for refugee", g.refugeeWebId, e);
+      if (g.emergencyFileUrl) {
+        await logNgoRead(g.emergencyFileUrl, ngoWebId, "Attempt");
       }
+    }
+  }
+
+  async function logQueryResults(
+    grants: NgoGrant[],
+    failedGrants: NgoGrant[],
+    ngoWebId: string,
+  ) {
+    const failedFiles = failedGrants.map((g) => g.emergencyFileUrl);
+    for (const g of grants) {
+      if (!g.emergencyFileUrl) continue;
+      if (failedFiles.includes(g.emergencyFileUrl)) {
+        await logNgoRead(g.emergencyFileUrl, ngoWebId, "Failed");
+      } else {
+        await logNgoRead(g.emergencyFileUrl, ngoWebId, "Success");
+      }
+    }
+  }
+
+  async function viewDetailedFile(fileUrl: string) {
+    if (!webId) return;
+    const newTab = window.open("", "_blank");
+
+    await logNgoRead(fileUrl, webId, "Attempt");
+
+    let status = 0;
+    let text = "";
+    try {
+      const res = await solidFetch(fileUrl);
+      status = res.status;
+      if (res.ok) {
+        text = await res.text();
+      }
+    } catch {
+      status = 0;
+    }
+
+    await logNgoRead(fileUrl, webId, outcomeFromStatus(status), status);
+
+    if (text) {
+      const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+      const blobUrl = URL.createObjectURL(blob);
+      if (newTab) {
+        newTab.location.href = blobUrl;
+      } else {
+        window.open(blobUrl, "_blank");
+      }
+    } else {
+      if (newTab) newTab.close();
+      setNgoStatus(`Could not open the file (status ${status}).`);
     }
   }
 
@@ -876,21 +918,38 @@ setEmergencyData((prev) => ({
     [webId: string]: boolean;
   }>({});
 
-  const [ngoViewMap, setNgoViewMap] = useState<Record<string, boolean>>({});
+  const [ngoLogMap, setNgoLogMap] = useState<Record<string, NgoLogSummary>>(
+    {},
+  );
 
-  useEffect(() => {
-  // Use 'loggedIn' (the state variable defined on line 719), 
-  // NOT 'isLoggedIn' (the function imported on line 4).
-  if (loggedIn && role === "refugee") {
-    handleGetGPS();
-  }
-}, [loggedIn, role]);
   useEffect(() => {
     (async () => {
       await Promise.all([initSession(), loadOntology()]);
       const ok = isLoggedIn();
-      setLoggedIn(ok);
       const id = getWebId() ?? null;
+
+      // PR1-1: only WebIDs on the trusted NGO list get the NGO role. If the
+      // list cannot be loaded, fail closed and treat the user as a refugee.
+      let nextRole: UserRole = "refugee";
+      let ngoList: TrustedNgo[] | null = null;
+      if (ok && id) {
+        try {
+          ngoList = await loadTrustedNgos();
+          nextRole = roleForWebId(id, ngoList);
+        } catch (err) {
+          console.warn("Trusted NGO list unavailable; using refugee role.", err);
+        }
+      }
+      try {
+        // Remove the role the old login buttons stored; it is no longer used.
+        window.localStorage.removeItem("userRole");
+      } catch {
+        // Storage can be blocked; nothing to clean up then.
+      }
+
+      setRole(nextRole);
+      setVerifiedNgos(ngoList);
+      setLoggedIn(ok);
       setWebId(id);
       setReady(true);
     })();
@@ -899,12 +958,42 @@ setEmergencyData((prev) => ({
     if (!podBaseUrl) return;
 
     (async () => {
+      // One-time migration (PR0-2) for refugees who saved data under the
+      // pre-fix public/ layout: move it to private/ before loading anything,
+      // so the loads below pick up the migrated copy. Safe to run on every
+      // login - it's a no-op once nothing is left under public/.
+      let migrationMessage = "";
+      if (role === "refugee" && webId) {
+        try {
+          const migration = await migrateLegacyPublicData(
+            podBaseUrl,
+            webId,
+            allNgos,
+            language,
+          );
+          migrationMessage = migration.message;
+        } catch (err) {
+          console.error("Error migrating legacy public data", err);
+        }
+        // Records saved before the central CDM was adopted are rewritten in
+        // place; if one does not pass validation it stays as it is.
+        try {
+          await upgradeEmergencyRecord(podBaseUrl);
+        } catch (err) {
+          console.warn("Could not convert the record to the central CDM", err);
+        }
+      }
+
       try {
         const ngos = await loadNgoList(podBaseUrl);
-        if (ngos && ngos.length > 0) {
-          setAllNgos(ngos);
-          setTrustedNgos([]);
-        }
+        // Also list every NGO that can currently read the record, so it can
+        // always be revoked, even if it is missing from the saved list.
+        const withAccess = await getAgentsWithRecordAccess(podBaseUrl, webId);
+        const merged = [...new Set([...(ngos ?? []), ...withAccess])];
+        setAllNgos(merged);
+        setTrustedNgos([]);
+        // null means the saved list could not be read: never save over it.
+        if (ngos !== null) setNgoListLoadedFor(podBaseUrl);
 
         try {
           const data = await loadEmergencyData(podBaseUrl);
@@ -923,24 +1012,33 @@ setEmergencyData((prev) => ({
           console.warn("Error reading emergency access", err);
         }
         try {
-          const viewMap = await loadNgoViewStatusForRefugee(podBaseUrl);
-          setNgoViewMap(viewMap);
+          if (role === "refugee") {
+            await upgradeOldAccessLog(podBaseUrl, merged);
+          }
+          const logMap = await loadNgoLogSummaries(podBaseUrl, merged);
+          setNgoLogMap(logMap);
         } catch (err) {
           console.warn("Error loading NGO access log", err);
         }
       } catch (err) {
         console.error("Error loading NGO list", err);
       }
+
+      // Surface the migration result last, so it isn't immediately
+      // overwritten by the "data loaded" status set above.
+      if (migrationMessage) {
+        setStatus(migrationMessage);
+      }
     })();
-  }, [podBaseUrl]);
+  }, [podBaseUrl, webId]);
 
   useEffect(() => {
     async function loadNgoAccess() {
       if (!podBaseUrl || allNgos.length === 0) return;
 
       const emergencyFileUrl = podBaseUrl.endsWith("/")
-        ? podBaseUrl + "public/emergency.ttl"
-        : podBaseUrl + "/public/emergency.ttl";
+        ? podBaseUrl + "private/emergency.ttl"
+        : podBaseUrl + "/private/emergency.ttl";
 
       try {
         const accessMap: Record<string, boolean> = {};
@@ -970,14 +1068,16 @@ setEmergencyData((prev) => ({
 
   useEffect(() => {
     (async () => {
-      if (!podBaseUrl) return;
+      if (!podBaseUrl || !webId) return;
+      if (ngoListLoadedFor !== podBaseUrl) return;
       try {
+        await ensurePrivateContainer(podBaseUrl, webId);
         await saveNgoList(podBaseUrl, allNgos);
       } catch (err) {
         console.warn("Error while saving NGO list", err);
       }
     })();
-  }, [allNgos, podBaseUrl]);
+  }, [allNgos, podBaseUrl, webId, ngoListLoadedFor]);
 
   useEffect(() => {
     (async () => {
@@ -1003,7 +1103,29 @@ setEmergencyData((prev) => ({
     })();
   }, [webId]);
 
+  // Auto-check and repair the NGO inbox ACL on every NGO login, instead of
+  // relying solely on the "Initialise NGO inbox" button - an inbox created
+  // (or tampered with) under an older, public-write ACL would otherwise stay
+  // insecure until someone happens to click that button again.
+  useEffect(() => {
+    (async () => {
+      if (!loggedIn || role !== "ngo" || !podBaseUrl || !webId) return;
+
+      const base = podBaseUrl.endsWith("/")
+        ? podBaseUrl.slice(0, -1)
+        : podBaseUrl;
+      const indexUrl = `${base}/public/refugeesGranted.ttl`;
+
+      try {
+        await ensureSecureNgoInbox(indexUrl, webId);
+      } catch (err) {
+        console.warn("Error auto-securing NGO inbox", err);
+      }
+    })();
+  }, [loggedIn, role, podBaseUrl, webId]);
+
   async function onLogin() {
+    if (!consentGiven) return;
     await login();
   }
 
@@ -1011,6 +1133,9 @@ setEmergencyData((prev) => ({
     await logout();
     setLoggedIn(false);
     setWebId(null);
+    setRole("refugee");
+    setNgoListLoadedFor(null);
+    setAllNgos([]);
     setPodBaseUrl("");
     setStatus("");
     setRawRdf("");
@@ -1067,15 +1192,18 @@ setEmergencyData((prev) => ({
     if (!webId) throw new Error("Missing WebID, cannot upload evidence.");
 
     const podBase = getPodBaseFromWebId(webId);
-    const folderUrl = `${podBase}public/evidence/`;
-    const fileName = `${Date.now()}-${file.name}`;
-    const fileUrl = `${folderUrl}${encodeURIComponent(fileName)}`;
+    await ensurePrivateContainer(podBase, webId);
 
-    const arrayBuffer = await file.arrayBuffer();
+    const folderUrl = `${podBase}private/evidence/`;
+    const cleaned = await stripImageMetadata(file);
+    const contentType = file.type || "image/jpeg";
+    const fileName = randomEvidenceFileName(contentType);
+    const fileUrl = `${folderUrl}${fileName}`;
+
     const response = await solidFetch(fileUrl, {
       method: "PUT",
-      headers: { "Content-Type": file.type || "application/octet-stream" },
-      body: new Uint8Array(arrayBuffer),
+      headers: { "Content-Type": contentType },
+      body: cleaned,
     });
 
     if (!response.ok) {
@@ -1083,6 +1211,12 @@ setEmergencyData((prev) => ({
         `Failed to upload evidence file: ${response.status} ${response.statusText}`,
       );
     }
+
+    // Record the new photo in the Pod record immediately - otherwise it
+    // only exists in React state, and is orphaned (referenced by nothing)
+    // the moment the user refreshes or closes the page without clicking
+    // Save.
+    await ensureEvidenceUrlsPresent(podBase, [fileUrl]);
 
     return fileUrl;
   };
@@ -1223,8 +1357,28 @@ setEmergencyData((prev) => ({
 
     try {
       setStatus(dashboardTexts.saving);
-      const url = await saveEmergencyData(podBaseUrl, toEmergencyData());
-      await makeEmergencyPrivate(podBaseUrl);
+      if (webId) {
+        await ensurePrivateContainer(podBaseUrl, webId);
+      }
+
+      const data = toEmergencyData();
+      // Merge with whatever evidenceUrls are already on the Pod rather than
+      // overwriting them with this session's (possibly stale/incomplete)
+      // React state - uploads and migration write straight to the Pod and
+      // may know about photos this form never loaded.
+      try {
+        const persisted = await loadEmergencyData(podBaseUrl);
+        if (persisted) {
+          data.evidenceUrls = mergeEvidenceUrls(
+            persisted.evidenceUrls,
+            evidenceUrls,
+          );
+        }
+      } catch (err) {
+        console.warn("Could not read persisted evidenceUrls before save", err);
+      }
+
+      const url = await saveEmergencyData(podBaseUrl, data);
       setIsPublic(false);
 
       setStatus(`${dashboardTexts.savedPrivate}: ${url}`);
@@ -1239,7 +1393,7 @@ setEmergencyData((prev) => ({
   async function handlePreviewRdf() {
     try {
       setStatus("fetching rdf…");
-      const res = await solidFetch(`${podBaseUrl}public/emergency.ttl`);
+      const res = await solidFetch(`${podBaseUrl}private/emergency.ttl`);
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
       const txt = await res.text();
       setRawRdf(txt);
@@ -1258,9 +1412,15 @@ setEmergencyData((prev) => ({
     }
   };
 
+  // PR1-1: refugees can only add NGOs from the trusted list.
+  const addableNgos = (verifiedNgos ?? []).filter(
+    (ngo) => !allNgos.includes(ngo.webId),
+  );
+
   const addNgoToList = () => {
     const trimmed = newNgo.trim();
     if (!trimmed) return;
+    if (!isTrustedNgo(trimmed, verifiedNgos ?? [])) return;
 
     if (!allNgos.includes(trimmed)) {
       setAllNgos([...allNgos, trimmed]);
@@ -1297,6 +1457,16 @@ setEmergencyData((prev) => ({
     setStatus(dashboardTexts.ngosRemovedFromList);
   };
 
+  async function refreshNgoLog() {
+    if (!podBaseUrl) return;
+    try {
+      const logMap = await loadNgoLogSummaries(podBaseUrl, allNgos);
+      setNgoLogMap(logMap);
+    } catch (err) {
+      console.warn("Error loading NGO access log", err);
+    }
+  }
+
   async function allowAccessToSelectedNGOs() {
     if (!loggedIn || !webId) {
       setStatus("Please log in as a refugee first.");
@@ -1316,8 +1486,8 @@ setEmergencyData((prev) => ({
     setStatus(dashboardTexts.grantingAccess);
 
     const emergencyFileUrl = podBaseUrl.endsWith("/")
-      ? podBaseUrl + "public/emergency.ttl"
-      : podBaseUrl + "/public/emergency.ttl";
+      ? podBaseUrl + "private/emergency.ttl"
+      : podBaseUrl + "/private/emergency.ttl";
 
     try {
       await grantAccessToSelectedNGOs(
@@ -1343,6 +1513,7 @@ setEmergencyData((prev) => ({
       }
 
       setNgoAccessMap(updatedMap);
+      await refreshNgoLog();
       setStatus(dashboardTexts.accessGrantedForSelectedNgos);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -1363,8 +1534,13 @@ setEmergencyData((prev) => ({
       }
 
       setNgoAccessMap(updatedMap);
+      await refreshNgoLog();
 
-      const granted = trustedNgos.filter((ngo) => updatedMap[ngo]);
+      // Only count NGOs that gained access now; one that already had access
+      // before this attempt must not be reported as "granted".
+      const granted = trustedNgos.filter(
+        (ngo) => updatedMap[ngo] && !ngoAccessMap[ngo],
+      );
       const failedAfter = trustedNgos.filter((ngo) => !updatedMap[ngo]);
 
       if (granted.length > 0 && failedAfter.length === 0) {
@@ -1398,8 +1574,8 @@ setEmergencyData((prev) => ({
     setStatus(dashboardTexts.revokingAccess);
 
     const emergencyFileUrl = podBaseUrl.endsWith("/")
-      ? podBaseUrl + "public/emergency.ttl"
-      : podBaseUrl + "/public/emergency.ttl";
+      ? podBaseUrl + "private/emergency.ttl"
+      : podBaseUrl + "/private/emergency.ttl";
 
     try {
       await revokeAccessFromSelectedNGOs(trustedNgos, podBaseUrl, webId);
@@ -1420,6 +1596,7 @@ setEmergencyData((prev) => ({
       }
 
       setNgoAccessMap(updatedMap);
+      await refreshNgoLog();
       setStatus(dashboardTexts.accessRevoked);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -1440,6 +1617,7 @@ setEmergencyData((prev) => ({
       }
 
       setNgoAccessMap(updatedMap);
+      await refreshNgoLog();
 
       const revoked = trustedNgos.filter((ngo) => !updatedMap[ngo]);
       const stillHave = trustedNgos.filter((ngo) => updatedMap[ngo]);
@@ -1467,6 +1645,11 @@ setEmergencyData((prev) => ({
       return;
     }
 
+    if (!webId) {
+      setNgoStatus("Missing WebID, cannot secure inbox.");
+      return;
+    }
+
     const base = podBaseUrl.endsWith("/")
       ? podBaseUrl.slice(0, -1)
       : podBaseUrl;
@@ -1475,29 +1658,17 @@ setEmergencyData((prev) => ({
     try {
       setNgoStatus("Checking inbox status...");
 
-      try {
-        await getSolidDataset(indexUrl, { fetch: solidFetch });
-        setNgoStatus("NGO inbox already initialised!");
-        return;
-      } catch {
-        // File does NOT exist – continue to create it
-      }
+      // Always (re)apply the secure ACL, even if the inbox file already
+      // existed - an inbox created by older code (or tampered with while an
+      // old public ACL was in effect) must have its permissions corrected,
+      // not just newly-created ones.
+      const { created } = await ensureSecureNgoInbox(indexUrl, webId);
 
-      setNgoStatus("Initialising NGO inbox...");
-
-      const emptyDataset = createSolidDataset();
-
-      await saveSolidDatasetAt(indexUrl, emptyDataset, {
-        fetch: solidFetch,
-      });
-
-      await universalAccess.setPublicAccess(
-        indexUrl,
-        { read: true, append: true, write: true },
-        { fetch: solidFetch },
+      setNgoStatus(
+        created
+          ? "NGO inbox initialised successfully."
+          : "NGO inbox already existed; access permissions have been re-secured.",
       );
-
-      setNgoStatus("NGO inbox initialised successfully.");
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setNgoStatus(`Error initialising NGO inbox: ${msg}`);
@@ -1531,20 +1702,83 @@ setEmergencyData((prev) => ({
       const dataset = await getSolidDataset(indexUrl, { fetch: solidFetch });
       const things = getThingAll(dataset);
 
-      const grants: NgoGrant[] = things
-        .filter((t) => getUrl(t, RDF_TYPE) === `${EX}Grant`)
-        .map((t) => ({
-          refugeeWebId: t.url,
-          emergencyFileUrl: getUrl(t, `${EX}emergencyFile`) ?? "",
-          grantedAt: getStringNoLocale(t, `${EX}grantedAt`) ?? "",
-        }))
-        .filter((g) => g.refugeeWebId && g.emergencyFileUrl);
+      // The inbox is an append-only event log (PR0-1): each grant or
+      // revocation is its own entry pointing at the refugee via ex:refugee,
+      // so we resolve, per refugee, whichever event happened most recently.
+      type GrantEvent = {
+        refugeeWebId: string;
+        kind: "grant" | "revoke";
+        at: string;
+        emergencyFileUrl?: string;
+      };
+
+      // Old-format entries and garbage triples written while the inbox had
+      // a public write ACL (anything from a stray `<#x> <#y> "..."` to a
+      // thing that merely looks like a grant/revocation but has fields of
+      // the wrong shape) must be skipped individually rather than aborting
+      // the whole load, so one bad entry can't hide every legitimate grant.
+      const events: GrantEvent[] = things
+        .map((t): GrantEvent | null => {
+          try {
+            const refugeeWebId = getUrl(t, `${EX}refugee`);
+            if (!refugeeWebId) return null;
+
+            const type = getUrl(t, RDF_TYPE);
+            if (type === `${EX}Grant`) {
+              const emergencyFileUrl = getUrl(t, `${EX}emergencyFile`);
+              if (!emergencyFileUrl) return null;
+              return {
+                refugeeWebId,
+                kind: "grant",
+                at: getStringNoLocale(t, `${EX}grantedAt`) ?? "",
+                emergencyFileUrl,
+              };
+            }
+            if (type === `${EX}Revocation`) {
+              return {
+                refugeeWebId,
+                kind: "revoke",
+                at: getStringNoLocale(t, `${EX}revokedAt`) ?? "",
+              };
+            }
+            return null;
+          } catch (err) {
+            console.warn("Skipping malformed NGO inbox entry", err);
+            return null;
+          }
+        })
+        .filter((e): e is GrantEvent => e !== null);
+
+      const latestByRefugee = new Map<string, GrantEvent>();
+      for (const event of events) {
+        const current = latestByRefugee.get(event.refugeeWebId);
+        if (!current || event.at > current.at) {
+          latestByRefugee.set(event.refugeeWebId, event);
+        }
+      }
+
+      const grants: NgoGrant[] = await Promise.all(
+        Array.from(latestByRefugee.values())
+          .filter((e) => e.kind === "grant" && e.emergencyFileUrl)
+          .map(async (e) => ({
+            refugeeWebId: e.refugeeWebId,
+            emergencyFileUrl: e.emergencyFileUrl as string,
+            grantedAt: e.at,
+            readStatus: await checkGrantReadable(
+              e.emergencyFileUrl as string,
+              solidFetch,
+            ),
+          })),
+      );
 
       if (!grants.length) {
         setNgoStatus("No refugees have granted you access yet.");
       } else {
+        const readable = grants.filter(
+          (g) => g.readStatus === "readable",
+        ).length;
         setNgoStatus(
-          `Found ${grants.length} refugee(s) who granted you access.`,
+          `Found ${grants.length} grant(s) in your inbox; ${readable} record(s) can be read now.`,
         );
       }
 
@@ -1579,6 +1813,10 @@ setEmergencyData((prev) => ({
     setNgoQueryError("");
     setIsQueryComplete(false);
 
+    if (webId) {
+      await logQueryAttempts(ngoGrants, webId);
+    }
+
     try {
       const emergencyFileUrls = ngoGrants.map(
         (grant) => grant.emergencyFileUrl,
@@ -1605,7 +1843,7 @@ setEmergencyData((prev) => ({
       }
 
       if (webId) {
-        await logViewsForAllGrants(ngoGrants, webId);
+        await logQueryResults(ngoGrants, failedGrants, webId);
       }
 
       setNgoQueryData([]);
@@ -1613,6 +1851,9 @@ setEmergencyData((prev) => ({
       setChartFieldLabel("Country");
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
+      if (webId) {
+        await logQueryResults(ngoGrants, ngoGrants, webId);
+      }
       setNgoQueryError(`Query error: ${msg}`);
       setNgoStatus(`Error: ${msg}`);
     } finally {
@@ -1750,6 +1991,9 @@ setEmergencyData((prev) => ({
   const handleExecuteCustomQuery = async () => {
     setCustomQueryLoading(true);
     setCustomQueryError("");
+    if (webId) {
+      await logQueryAttempts(ngoGrants, webId);
+    }
     try {
       const emergencyFileUrls = ngoGrants.map(
         (grant) => grant.emergencyFileUrl,
@@ -1761,6 +2005,15 @@ setEmergencyData((prev) => ({
       );
 
       const enrichedData = attachGrantsBySource(results, ngoGrants);
+
+      if (webId) {
+        const foundFiles = enrichedData.map((row) => row.emergencyFileUrl);
+        for (const g of ngoGrants) {
+          if (g.emergencyFileUrl && foundFiles.includes(g.emergencyFileUrl)) {
+            await logNgoRead(g.emergencyFileUrl, webId, "Success");
+          }
+        }
+      }
 
       setNgoQueryData(enrichedData);
 
@@ -2023,63 +2276,50 @@ setEmergencyData((prev) => ({
 
           <p>{loginTexts.notLoggedIn}</p>
 
-          <p
+          {/* Consent and disclaimer: login is only possible after agreeing. */}
+          <div style={{ maxWidth: 700, lineHeight: 1.4 }}>
+            <h4 style={{ margin: "16px 0 4px" }}>{loginTexts.consentTitle}</h4>
+            <p style={{ margin: 0 }}>{loginTexts.consentText}</p>
+            <h4 style={{ margin: "16px 0 4px" }}>
+              {loginTexts.disclaimerTitle}
+            </h4>
+            <p style={{ margin: 0 }}>{loginTexts.disclaimerText}</p>
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                marginTop: 16,
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={consentGiven}
+                onChange={(e) => setConsentGiven(e.target.checked)}
+              />
+              {loginTexts.consentCheckbox}
+            </label>
+          </div>
+
+          {/* PR1-1: one login for everyone; the role follows from the WebID. */}
+          <button
+            onClick={() => onLogin()}
+            disabled={!consentGiven}
             style={{
               marginTop: 12,
-              marginBottom: 8,
+              padding: "10px 18px",
+              borderRadius: 6,
+              border: "none",
+              backgroundColor: consentGiven ? "#2563eb" : "#9ca3af",
+              color: "white",
+              cursor: consentGiven ? "pointer" : "not-allowed",
+              fontSize: 14,
               fontWeight: 500,
             }}
           >
-            {loginTexts.logInAs}
-          </p>
-
-          <div
-            style={{
-              display: "flex",
-              gap: "0.75rem",
-              flexWrap: "wrap",
-            }}
-          >
-            <button
-              onClick={() => {
-                setRole("refugee");
-                window.localStorage.setItem("userRole", "refugee");
-                onLogin();
-              }}
-              style={{
-                padding: "10px 18px",
-                borderRadius: 6,
-                border: "none",
-                backgroundColor: "#2563eb",
-                color: "white",
-                cursor: "pointer",
-                fontSize: 14,
-                fontWeight: 500,
-              }}
-            >
-              {loginTexts.btnRefugee}
-            </button>
-
-            <button
-              onClick={() => {
-                setRole("ngo");
-                window.localStorage.setItem("userRole", "ngo");
-                onLogin();
-              }}
-              style={{
-                padding: "10px 18px",
-                borderRadius: 6,
-                border: "none",
-                backgroundColor: "#6d28d9",
-                color: "white",
-                cursor: "pointer",
-                fontSize: 14,
-                fontWeight: 500,
-              }}
-            >
-              {loginTexts.btnNgo}
-            </button>
-          </div>
+            {loginTexts.btnLogin}
+          </button>
         </>
       ) : (
         <>
@@ -2886,9 +3126,9 @@ setEmergencyData((prev) => ({
                         }}
                       >
                         {evidenceUrls.map((url) => (
-                          <img
+                          <PrivateImage
                             key={url}
-                            src={url}
+                            url={url}
                             alt="Uploaded evidence"
                             style={{
                               maxWidth: 120,
@@ -3103,6 +3343,7 @@ setEmergencyData((prev) => ({
                         color: "#000000",
                         borderRadius: 4,
                         minHeight: 60,
+                        whiteSpace: "pre-wrap",
                       }}
                     >
                       {status}
@@ -3149,7 +3390,41 @@ setEmergencyData((prev) => ({
                   <h3>{dashboardTexts.selectTrustedNgos}</h3>
                   {allNgos.map((ngo, index) => {
                     const hasAccess = ngoAccessMap[ngo];
-                    const hasViewed = ngoViewMap[ngo];
+                    const logInfo = ngoLogMap[ngo];
+                    const hasViewed =
+                      !!logInfo &&
+                      (logInfo.lastSuccess !== "" || logInfo.oldFormatViewed);
+
+                    const logLines: string[] = [];
+                    if (logInfo) {
+                      if (logInfo.lastSuccess) {
+                        logLines.push(
+                          `${dashboardTexts.lastSuccessfulRead} ${new Date(logInfo.lastSuccess).toLocaleString()}`,
+                        );
+                      } else if (logInfo.oldFormatViewed) {
+                        logLines.push(dashboardTexts.oldRecordResultUnknown);
+                      }
+                      if (logInfo.failedCount > 0) {
+                        logLines.push(
+                          `${dashboardTexts.failedReadAttempts} ${logInfo.failedCount}`,
+                        );
+                      }
+                      if (logInfo.lastGrant) {
+                        logLines.push(
+                          `${dashboardTexts.accessGivenOn} ${new Date(logInfo.lastGrant).toLocaleString()}`,
+                        );
+                      }
+                      if (logInfo.lastRevoke) {
+                        logLines.push(
+                          `${dashboardTexts.accessRemovedOn} ${new Date(logInfo.lastRevoke).toLocaleString()}`,
+                        );
+                      }
+                    }
+                    // PR1-1: name of a verified NGO; unverified entries stay
+                    // selectable so they can still be revoked or removed.
+                    const verifiedName = verifiedNgos?.find(
+                      (v) => v.webId === ngo.trim(),
+                    )?.name;
 
                     return (
                       <label
@@ -3180,7 +3455,7 @@ setEmergencyData((prev) => ({
                               textDecoration: hasAccess ? "underline" : "none",
                             }}
                           >
-                            {ngo}
+                            {verifiedName ? `${verifiedName}: ${ngo}` : ngo}
                             {hasAccess && (
                               <span style={{ marginLeft: 6 }}>
                                 ✓{" "}
@@ -3211,25 +3486,73 @@ setEmergencyData((prev) => ({
                               {dashboardTexts.ngoViewedYourData}
                             </span>
                           )}
+
+                          {verifiedNgos !== null && !verifiedName && (
+                            <span
+                              style={{
+                                marginTop: 2,
+                                fontSize: 12,
+                                fontWeight: hasAccess ? 600 : 400,
+                                color: "#b45309",
+                              }}
+                            >
+                              {hasAccess
+                                ? dashboardTexts.notVerifiedHasAccess
+                                : dashboardTexts.notVerifiedNgo}
+                            </span>
+                          )}
+
+                          {logLines.map((line, i) => (
+                            <span
+                              key={i}
+                              style={{ marginTop: 2, fontSize: 12, color: "#555" }}
+                            >
+                              {line}
+                            </span>
+                          ))}
                         </div>
                       </label>
                     );
                   })}
 
                   <div style={{ marginTop: 16 }}>
-                    <input
-                      type="text"
-                      value={newNgo}
-                      onChange={(e) => setNewNgo(e.target.value)}
-                      placeholder={dashboardTexts.addNewNgo}
-                      style={{
-                        width: "100%",
-                        padding: 8,
-                        border: "1px solid #ccc",
-                        borderRadius: 4,
-                        marginBottom: 8,
-                      }}
-                    />
+                    {/* PR1-1: pick from verified NGOs instead of typing any WebID. */}
+                    {verifiedNgos === null ? (
+                      <p
+                        style={{
+                          fontSize: 13,
+                          color: "#f46f6fff",
+                          marginBottom: 8,
+                        }}
+                      >
+                        {dashboardTexts.verifiedNgoListUnavailable}
+                      </p>
+                    ) : (
+                      <select
+                        value={newNgo}
+                        onChange={(e) => setNewNgo(e.target.value)}
+                        style={{
+                          width: "100%",
+                          padding: 8,
+                          border: "1px solid #ccc",
+                          borderRadius: 4,
+                          marginBottom: 8,
+                        }}
+                      >
+                        <option value="">
+                          {addableNgos.length > 0
+                            ? dashboardTexts.chooseVerifiedNgo
+                            : verifiedNgos.length === 0
+                              ? dashboardTexts.noVerifiedNgos
+                              : dashboardTexts.allVerifiedNgosAdded}
+                        </option>
+                        {addableNgos.map((ngo) => (
+                          <option key={ngo.webId} value={ngo.webId}>
+                            {ngo.name} ({ngo.webId})
+                          </option>
+                        ))}
+                      </select>
+                    )}
                     <button
                       onClick={addNgoToList}
                       style={{
@@ -3414,6 +3737,22 @@ setEmergencyData((prev) => ({
                       {new Date(grant.grantedAt).toLocaleString()}
                     </div>
                   )}
+                  <div
+                    style={{
+                      marginTop: 4,
+                      fontWeight: 600,
+                      color:
+                        grant.readStatus === "readable" ? "#198754" : "#b30059",
+                    }}
+                  >
+                    {grant.readStatus === "readable"
+                      ? ngoTexts.grantReadable
+                      : grant.readStatus === "noAccess"
+                        ? ngoTexts.grantNoAccess
+                        : grant.readStatus === "missing"
+                          ? ngoTexts.grantMissing
+                          : ngoTexts.grantCheckFailed}
+                  </div>
                 </div>
               ))}
             </div>
@@ -3449,7 +3788,7 @@ setEmergencyData((prev) => ({
                   <ul style={{ fontSize: 14, marginTop: 4, marginBottom: 8 }}>
                     {cdmDocs.classes.map((t) => (
                       <li key={t.localName}>
-                        <strong>{`hds:${t.localName}`}</strong> –{" "}
+                        <strong>{t.localName}</strong> –{" "}
                         {t.comment || t.label}
                       </li>
                     ))}
@@ -3459,7 +3798,7 @@ setEmergencyData((prev) => ({
                   <ul style={{ fontSize: 14, marginTop: 4, marginBottom: 8 }}>
                     {cdmDocs.record.map((t) => (
                       <li key={t.localName}>
-                        <strong>{`hds:${t.localName}`}</strong> –{" "}
+                        <strong>{t.localName}</strong> –{" "}
                         {t.comment || t.label}
                       </li>
                     ))}
@@ -3469,7 +3808,7 @@ setEmergencyData((prev) => ({
                   <ul style={{ fontSize: 14, marginTop: 4, marginBottom: 8 }}>
                     {cdmDocs.victim.map((t) => (
                       <li key={t.localName}>
-                        <strong>{`hds:${t.localName}`}</strong> –{" "}
+                        <strong>{t.localName}</strong> –{" "}
                         {t.comment || t.label}
                       </li>
                     ))}
@@ -3479,7 +3818,7 @@ setEmergencyData((prev) => ({
                   <ul style={{ fontSize: 14, marginTop: 4, marginBottom: 8 }}>
                     {cdmDocs.location.map((t) => (
                       <li key={t.localName}>
-                        <strong>{`hds:${t.localName}`}</strong> –{" "}
+                        <strong>{t.localName}</strong> –{" "}
                         {t.comment || t.label}
                       </li>
                     ))}
@@ -3491,7 +3830,7 @@ setEmergencyData((prev) => ({
                   <ul style={{ fontSize: 14, marginTop: 4, marginBottom: 0 }}>
                     {cdmDocs.situation.map((t) => (
                       <li key={t.localName}>
-                        <strong>{`hds:${t.localName}`}</strong> –{" "}
+                        <strong>{t.localName}</strong> –{" "}
                         {t.comment || t.label}
                       </li>
                     ))}
@@ -4235,18 +4574,9 @@ setEmergencyData((prev) => ({
                               <span>{data.country || "—"}</span>
                               {data.emergencyFileUrl && (
                                 <button
-                                  onClick={async () => {
-                                    if (webId) {
-                                      await logNgoViewFromNgo(
-                                        data.emergencyFileUrl!,
-                                        webId,
-                                      );
-                                    }
-                                    window.open(
-                                      `${data.emergencyFileUrl!}?raw=1`,
-                                      "_blank",
-                                    );
-                                  }}
+                                  onClick={() =>
+                                    viewDetailedFile(data.emergencyFileUrl!)
+                                  }
                                   style={{
                                     marginTop: 4,
                                     padding: "4px 6px",
