@@ -1,17 +1,25 @@
 import * as $rdf from "rdflib";
 import { solidFetch } from "./auth";
-import { CDM, getOntologyStore } from "./cdmnew";
 import SHACLValidator from "rdf-validate-shacl";
-import { runReasoning } from "./reasoner";
 import datasetFactory from "@rdfjs/dataset";
 import dataFactory from "@rdfjs/data-model";
 import type { BlankNode, Quad_Object } from "@rdfjs/types";
+import {
+  CLASSES,
+  FIELDS,
+  LEGACY_CATEGORY,
+  LEGACY_RECORD_CLASS,
+  LINKS,
+  RDF_TYPE,
+  RECORD_LOCATION_CATEGORY,
+  VICTIM_CLASSES,
+  XSD,
+  nodeIri,
+  type FieldName,
+} from "./cdmTerms";
 
 const EMERGENCY_FILE = "private/emergency.ttl";
 const NGO_LIST_FILE = "private/ngoList.ttl";
-
-const EX = "http://example.org/ns#";
-const EVIDENCE_URLS_PRED = $rdf.sym(EX + "evidenceUrls");
 
 export type EmergencyData = {
   recordId: string;
@@ -48,125 +56,129 @@ export type EmergencyData = {
   contactRequest: string;
   gps: string;
   evidenceUrls: string;
-//===============Editted==============
-  trauma: string;      
-  CaptivityDetail: string;             // New: Visible injuries (multiple selection)
-  healthStatus: string;             // New: Health condition (free text)
-  //===============Newly added Features==============
+  trauma: string;
+  CaptivityDetail: string;
+  healthStatus: string;
 };
 
-function addTripleIf(
-  store: $rdf.IndexedFormula,
-  subject: $rdf.NamedNode,
-  predicate: $rdf.NamedNode,
-  value: string,
-): void {
-  if (value) {
-    store.add(subject, predicate, $rdf.lit(value));
-  }
-}
-
-// Helper for multi-select fields (needs & trauma)
-function addMultiValueIf(
-  store: $rdf.IndexedFormula,
-  subject: $rdf.NamedNode,
-  predicate: $rdf.NamedNode,
-  value: string | string[] | undefined
-): void {
-  const val = typeof value === "string" 
-    ? value 
-    : Array.isArray(value) ? value.join("; ") : "";
-  
-  if (val) {
-    store.add(subject, predicate, $rdf.lit(val));
-  }
-}
+// "central": stored with the HDS Centralized CDM (public/hds/hds-cdm.ttl) and
+// the Emergency Diary extension (public/ed-cdm.ttl).
+// "legacy": saved by an earlier version of the app, with its own namespace.
+export type RecordFormat = "central" | "legacy";
 
 // Rebuild rdflib statements as RDF/JS quads in the default graph. Both the
 // data and shapes are graphs; rdflib's parser document graph is not data here.
-function toDataset(store: $rdf.IndexedFormula) {
+function toDataset(...stores: $rdf.IndexedFormula[]) {
   const dataset = datasetFactory.dataset();
-  const blankNodes = new Map<string, BlankNode>();
   const rdfFirst = dataFactory.namedNode("http://www.w3.org/1999/02/22-rdf-syntax-ns#first");
   const rdfRest = dataFactory.namedNode("http://www.w3.org/1999/02/22-rdf-syntax-ns#rest");
   const rdfNil = dataFactory.namedNode("http://www.w3.org/1999/02/22-rdf-syntax-ns#nil");
-  function convert(term: $rdf.Node): Quad_Object {
-    switch (term.termType) {
-      case "NamedNode": return dataFactory.namedNode(term.value);
-      case "BlankNode": {
-        let node = blankNodes.get(term.value);
-        if (!node) {
-          node = dataFactory.blankNode();
-          blankNodes.set(term.value, node);
+  for (const store of stores) {
+    // Blank node labels are only unique within one parsed document.
+    const blankNodes = new Map<string, BlankNode>();
+    const convert = (term: $rdf.Node): Quad_Object => {
+      switch (term.termType) {
+        case "NamedNode": return dataFactory.namedNode(term.value);
+        case "BlankNode": {
+          let node = blankNodes.get(term.value);
+          if (!node) {
+            node = dataFactory.blankNode();
+            blankNodes.set(term.value, node);
+          }
+          return node;
         }
-        return node;
-      }
-      case "Literal": {
-        if (!$rdf.isLiteral(term)) throw new Error("Invalid RDF literal.");
-        return dataFactory.literal(term.value,
-          term.language || dataFactory.namedNode(term.datatype.value));
-      }
-      case "Collection": {
-        if (!$rdf.isCollection(term)) throw new Error("Invalid RDF collection.");
-        // rdflib uses Collection terms for Turtle lists; SHACL sh:in needs
-        // standard RDF first/rest quads instead.
-        let head: Quad_Object = rdfNil;
-        for (const item of [...term.elements].reverse()) {
-          const node = dataFactory.blankNode();
-          dataset.add(dataFactory.quad(node, rdfFirst, convert(item)));
-          dataset.add(dataFactory.quad(node, rdfRest, head));
-          head = node;
+        case "Literal": {
+          if (!$rdf.isLiteral(term)) throw new Error("Invalid RDF literal.");
+          return dataFactory.literal(term.value,
+            term.language || dataFactory.namedNode(term.datatype.value));
         }
-        return head;
+        case "Collection": {
+          if (!$rdf.isCollection(term)) throw new Error("Invalid RDF collection.");
+          // rdflib uses Collection terms for Turtle lists; SHACL sh:in needs
+          // standard RDF first/rest quads instead.
+          let head: Quad_Object = rdfNil;
+          for (const item of [...term.elements].reverse()) {
+            const node = dataFactory.blankNode();
+            dataset.add(dataFactory.quad(node, rdfFirst, convert(item)));
+            dataset.add(dataFactory.quad(node, rdfRest, head));
+            head = node;
+          }
+          return head;
+        }
+        default: throw new Error(`Unsupported RDF term: ${term.termType}`);
       }
-      default: throw new Error(`Unsupported RDF term: ${term.termType}`);
+    };
+    for (const statement of store.statements) {
+      const subject = convert(statement.subject);
+      if (subject.termType !== "NamedNode" && subject.termType !== "BlankNode") {
+        throw new Error("Invalid RDF subject.");
+      }
+      dataset.add(dataFactory.quad(subject,
+        dataFactory.namedNode(statement.predicate.value), convert(statement.object)));
     }
-  }
-  for (const statement of store.statements) {
-    const subject = convert(statement.subject);
-    if (subject.termType !== "NamedNode" && subject.termType !== "BlankNode") {
-      throw new Error("Invalid RDF subject.");
-    }
-    dataset.add(dataFactory.quad(subject,
-      dataFactory.namedNode(statement.predicate.value), convert(statement.object)));
   }
   return dataset;
 }
 
-async function validateData(store: $rdf.IndexedFormula): Promise<void> {
-  const response = await fetch("/shapes.ttl");
+async function fetchTurtle(path: string, what: string): Promise<$rdf.IndexedFormula> {
+  const response = await fetch(path);
   if (!response.ok) {
-    throw new Error(`Could not load SHACL shapes: ${response.status} ${response.statusText}`);
+    throw new Error(`Could not load ${what}: ${response.status} ${response.statusText}`);
   }
-  const shapesText = await response.text();
-  const shapesStore = $rdf.graph();
+  const text = await response.text();
+  const store = $rdf.graph();
   try {
-    $rdf.parse(shapesText, shapesStore, window.location.origin + "/shapes.ttl", "text/turtle");
+    $rdf.parse(text, store, window.location.origin + path, "text/turtle");
   } catch (error) {
-    throw new Error("Could not parse SHACL shapes.", { cause: error });
+    throw new Error(`Could not parse ${what}.`, { cause: error });
   }
+  return store;
+}
+
+const SH_NODE_SHAPE = $rdf.sym("http://www.w3.org/ns/shacl#NodeShape");
+const REQUIRED_SHAPES = [
+  // Emergency Diary shapes (public/shapes.ttl)
+  ...["Record", "Situation", "Victim", "Location"].map(
+    (name) => `https://vodan-development.github.io/Emergency-Diary/shapes.ttl#${name}Shape`),
+  // Central CDM shapes (public/hds/hds-cdm-shapes.ttl)
+  ...["RecordShape", "IncidentShape", "LocationAssertionShape", "VictimGroupShape", "PersonShape"].map(
+    (name) => `https://github.com/VODAN-Development/HDS-Centralized-Common-Data-Model#${name}`),
+];
+
+// Checks the record against the Emergency Diary shapes and the central CDM's
+// shapes. The central CDM itself is added to the data graph, because its
+// shapes check classes through rdfs:subClassOf and location categories
+// through skos:inScheme.
+async function validateData(store: $rdf.IndexedFormula): Promise<void> {
+  const [shapesStore, centralShapes, centralCdm] = await Promise.all([
+    fetchTurtle("/shapes.ttl", "SHACL shapes"),
+    fetchTurtle("/hds/hds-cdm-shapes.ttl", "the central CDM's SHACL shapes"),
+    fetchTurtle("/hds/hds-cdm.ttl", "the central CDM"),
+  ]);
   // An empty or unrelated Turtle document must not silently disable validation.
-  const rdfType = $rdf.sym("http://www.w3.org/1999/02/22-rdf-syntax-ns#type");
-  for (const name of ["Record", "Victim", "Location", "Situation"]) {
-    if (!shapesStore.holds(CDM[name + "Shape"], rdfType, $rdf.sym("http://www.w3.org/ns/shacl#NodeShape"))) {
-      throw new Error(`Missing SHACL shape: ${name}Shape.`);
+  const rdfType = $rdf.sym(RDF_TYPE);
+  for (const shape of REQUIRED_SHAPES) {
+    if (!shapesStore.holds($rdf.sym(shape), rdfType, SH_NODE_SHAPE) &&
+        !centralShapes.holds($rdf.sym(shape), rdfType, SH_NODE_SHAPE)) {
+      throw new Error(`Missing SHACL shape: ${shape.split("#").pop()}.`);
     }
   }
 
-  const validator = new SHACLValidator(toDataset(shapesStore));
-  const report = await validator.validate(toDataset(store));
+  const validator = new SHACLValidator(toDataset(shapesStore, centralShapes));
+  const report = await validator.validate(toDataset(store, centralCdm));
   if (!report.conforms) {
     const messages = report.results.flatMap((result) => {
       const messages = result.message.map((message) => message.value);
       return messages.length ? messages : [`Invalid value for ${result.path?.value || result.focusNode.value}.`];
     });
-    throw new Error(`Validation failed:\n${messages.map((message) => `- ${message}`).join("\n")}`);
+    throw new Error(`Validation failed:\n${[...new Set(messages)].map((message) => `- ${message}`).join("\n")}`);
   }
 }
 
-// The form stores a calendar date. Preserve it as midnight UTC for updatedAt.
-// The validator's datatype library does not reject every impossible calendar
-// date/time, so check the lexical value before creating a typed literal too.
+// The form stores a calendar date. Preserve it as midnight UTC for the
+// modification time. The validator's datatype library does not reject every
+// impossible calendar date/time, so check the lexical value before creating a
+// typed literal too.
 function recordTimestamp(value: string): string {
   if (!value.trim()) return ""; // SHACL reports the missing required value.
   const timestamp = /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00Z` : value;
@@ -179,16 +191,48 @@ function recordTimestamp(value: string): string {
   return timestamp;
 }
 
-function addTypedTripleIf(
-  store: $rdf.IndexedFormula,
-  subject: $rdf.NamedNode,
-  predicate: $rdf.NamedNode,
-  value: string,
-  datatype: string,
-): void {
-  if (value.trim()) {
-    store.add(subject, predicate, $rdf.literal(value.trim(), $rdf.sym(`http://www.w3.org/2001/XMLSchema#${datatype}`)));
+// Builds the record graph. Exported for tests.
+export function buildRecordGraph(fileUrl: string, data: EmergencyData): $rdf.IndexedFormula {
+  const store = $rdf.graph();
+  const node = (name: "record" | "victim" | "location" | "situation") => $rdf.sym(nodeIri(fileUrl, name));
+  const type = $rdf.sym(RDF_TYPE);
+  const record = node("record");
+  const situation = node("situation");
+  const victim = node("victim");
+  const location = node("location");
+
+  store.add(record, type, $rdf.sym(CLASSES.record));
+  store.add(record, $rdf.sym(LINKS.describesIncident), situation);
+  store.add(situation, type, $rdf.sym(CLASSES.situation));
+  store.add(situation, $rdf.sym(LINKS.involves), victim);
+  store.add(situation, $rdf.sym(LINKS.hasLocation), location);
+  store.add(location, type, $rdf.sym(CLASSES.location));
+  store.add(location, $rdf.sym(LINKS.locationType), $rdf.sym(RECORD_LOCATION_CATEGORY));
+
+  // The category is the class of the victim. Any other value gets no class,
+  // and the shapes report "Category must be Individual or Group."
+  const victimClass = VICTIM_CLASSES[data.victimCategory as keyof typeof VICTIM_CLASSES];
+  if (victimClass) {
+    store.add(victim, type, $rdf.sym(victimClass));
+    store.add(victim, $rdf.sym(LINKS.actorType), $rdf.lit("victim"));
   }
+
+  for (const [field, term] of Object.entries(FIELDS) as [FieldName, (typeof FIELDS)[FieldName]][]) {
+    const raw = data[field] ?? "";
+    const value = field === "recordDate" ? recordTimestamp(raw) : raw;
+    if (!value.trim()) continue;
+    const literal = "datatype" in term
+      ? $rdf.literal(value.trim(), $rdf.sym(XSD + term.datatype))
+      : $rdf.lit(value);
+    store.add(node(term.node), $rdf.sym(term.predicate), literal);
+  }
+
+  // A group's size is its number of victims.
+  if (victimClass === VICTIM_CLASSES.Group && data.numberOfVictims.trim()) {
+    store.add(victim, $rdf.sym(LINKS.groupSize),
+      $rdf.literal(data.numberOfVictims.trim(), $rdf.sym(XSD + "integer")));
+  }
+  return store;
 }
 
 export async function saveEmergencyData(
@@ -196,77 +240,7 @@ export async function saveEmergencyData(
   data: EmergencyData,
 ): Promise<string> {
   const fileUrl = `${podBaseUrl}${EMERGENCY_FILE}`;
-
-  const store = $rdf.graph();
-
-  const recordNode = $rdf.sym(`${fileUrl}#record`);
-  const victimNode = $rdf.sym(`${fileUrl}#victim`);
-  const locationNode = $rdf.sym(`${fileUrl}#location`);
-  const situationNode = $rdf.sym(`${fileUrl}#situation`);
-
-  const RDF_TYPE = $rdf.sym("http://www.w3.org/1999/02/22-rdf-syntax-ns#type");
-
-  // Record
-  store.add(recordNode, RDF_TYPE, CDM.Record);
-  addTripleIf(store, recordNode, CDM.id, data.recordId);
-  addTypedTripleIf(store, recordNode, CDM.updatedAt, recordTimestamp(data.recordDate), "dateTime");
-
-  // Victim
-  store.add(recordNode, CDM.hasVictim, victimNode);
-  store.add(recordNode, CDM.hasLocation, locationNode);
-  store.add(recordNode, CDM.hasSituation, situationNode);
-
-  store.add(victimNode, RDF_TYPE, CDM.Victim);
-  addTripleIf(store, victimNode, CDM.victimId, data.victimId);
-  addTripleIf(store, victimNode, CDM.category, data.victimCategory);
-  addTypedTripleIf(store, victimNode, CDM.number, data.numberOfVictims, "integer");
-  addTripleIf(store, victimNode, CDM.nationality, data.nationality);
-  addTripleIf(store, victimNode, CDM.gender, data.victimGender);
-  addTypedTripleIf(store, victimNode, CDM.age, data.victimAge, "integer");
-  addTripleIf(store, victimNode, CDM.groupNationalities, data.groupNationalities);
-  addTripleIf(store, victimNode, CDM.groupGenders, data.groupGenders);
-  addTripleIf(store, victimNode, CDM.groupAges, data.groupAges);
-
-  // Location
-  store.add(locationNode, RDF_TYPE, CDM.Location);
-  addTripleIf(store, locationNode, CDM.country, data.country);
-  addTripleIf(store, locationNode, CDM.state, data.state);
-  addTripleIf(store, locationNode, CDM.town, data.town);
-  addTripleIf(store, locationNode, CDM.village, data.village);
-  addTypedTripleIf(store, locationNode, CDM.latitude, data.latitude, "decimal");
-  addTypedTripleIf(store, locationNode, CDM.longitude, data.longitude, "decimal");
-  addTripleIf(store, locationNode, CDM.locationId, data.locationId);
-  addTripleIf(store, locationNode, CDM.locationName, data.locationName);
-  addTripleIf(store, locationNode, CDM.locationType, data.locationType);
-
-  // Situation
-  store.add(situationNode, RDF_TYPE, CDM.Situation);
-  addTripleIf(store, situationNode, CDM.description, data.situationDescription);
-  addTripleIf(store, situationNode, CDM.accommodation, data.accommodation);
-  addTripleIf(store, situationNode, CDM.accommodationNeeds, data.accommodationNeeds);
-
-
-  addTripleIf(store, situationNode, CDM.needsDescription, data.needsDescription);
-  addTripleIf(store, situationNode, CDM.captivityStatus, data.captivityStatus);
-  addTripleIf(store, situationNode, CDM.helpReasons, data.helpReasons);
-
-  addTripleIf(store, situationNode, CDM.extraInfo, data.extraInfo);
-  addTripleIf(store, situationNode, CDM.contactPhoneSelf, data.contactPhoneSelf);
-  addTripleIf(store, situationNode, CDM.contactPhoneTrusted, data.contactPhoneTrusted);
-  addTripleIf(store, situationNode, CDM.contactMessenger, data.contactMessenger);
-  addTripleIf(store, situationNode, CDM.contactOtherHandles, data.contactOtherHandles);
-  addTripleIf(store, situationNode, CDM.contactRequest, data.contactRequest);
-
-
-  //===============New Fields==============
-  // New fields: Trauma and Health Status
-  addMultiValueIf(store, situationNode, CDM.trauma, data.trauma);
-  addTripleIf(store, situationNode, CDM.healthStatus, data.healthStatus);
-  addTripleIf(store,situationNode, CDM.CaptivityDetail,data.CaptivityDetail)
-//=============================
-
-
-  addTripleIf(store, situationNode, EVIDENCE_URLS_PRED, data.evidenceUrls);
+  const store = buildRecordGraph(fileUrl, data);
 
   // VALIDATE
   await validateData(store);
@@ -302,6 +276,12 @@ export async function loadEmergencyData(
 export async function loadEmergencyDataFromUrl(
   fileUrl: string,
 ): Promise<EmergencyData | null> {
+  return (await loadEmergencyRecordFromUrl(fileUrl))?.data ?? null;
+}
+
+export async function loadEmergencyRecordFromUrl(
+  fileUrl: string,
+): Promise<{ data: EmergencyData; format: RecordFormat } | null> {
   let ttlContent: string;
   try {
     const response = await solidFetch(fileUrl);
@@ -316,115 +296,53 @@ export async function loadEmergencyDataFromUrl(
   const store = $rdf.graph();
   try {
     $rdf.parse(ttlContent, store, fileUrl, "text/turtle");
-
-    // REASONING
-    const ontologyStore = getOntologyStore();
-    if (ontologyStore) {
-      await runReasoning(store, ontologyStore);
-    }
   } catch (error) {
     console.error("Failed to parse RDF:", error);
     return null;
   }
+  return readRecordGraph(store, fileUrl);
+}
 
-  const recordNode = $rdf.sym(`${fileUrl}#record`);
-  const victimNode = $rdf.sym(`${fileUrl}#victim`);
-  const locationNode = $rdf.sym(`${fileUrl}#location`);
-  const situationNode = $rdf.sym(`${fileUrl}#situation`);
+// Reads a record in either format. Exported for tests.
+export function readRecordGraph(
+  store: $rdf.IndexedFormula,
+  fileUrl: string,
+): { data: EmergencyData; format: RecordFormat } {
+  const node = (name: "record" | "victim" | "location" | "situation") => $rdf.sym(nodeIri(fileUrl, name));
+  const type = $rdf.sym(RDF_TYPE);
+  const isLegacy = store.holds(node("record"), type, $rdf.sym(LEGACY_RECORD_CLASS)) &&
+    !store.holds(node("record"), type, $rdf.sym(CLASSES.record));
+  const format: RecordFormat = isLegacy ? "legacy" : "central";
 
-  const getLiteral = (
-    subject: $rdf.NamedNode,
-    predicate: $rdf.NamedNode,
-  ): string => {
-    const value = store.any(subject, predicate, null);
-    return value?.value || "";
-  };
+  const data = emptyEmergencyData();
+  for (const [field, term] of Object.entries(FIELDS) as [FieldName, (typeof FIELDS)[FieldName]][]) {
+    const value = isLegacy
+      ? store.any(node(term.legacyNode), $rdf.sym(term.legacyPredicate), null)
+      : store.any(node(term.node), $rdf.sym(term.predicate), null);
+    data[field] = value?.value || "";
+  }
+  data.recordDate = data.recordDate.split("T")[0];
 
-  const recordId = getLiteral(recordNode, CDM.id);
-  const recordDate = getLiteral(recordNode, CDM.updatedAt).split("T")[0];
+  if (isLegacy) {
+    data.victimCategory = store.any(node("victim"), $rdf.sym(LEGACY_CATEGORY), null)?.value || "";
+  } else if (store.holds(node("victim"), type, $rdf.sym(VICTIM_CLASSES.Group))) {
+    data.victimCategory = "Group";
+  } else if (store.holds(node("victim"), type, $rdf.sym(VICTIM_CLASSES.Individual))) {
+    data.victimCategory = "Individual";
+  }
 
-  const victimId = getLiteral(victimNode, CDM.victimId);
-  const victimCategory = getLiteral(victimNode, CDM.category);
-  const numberOfVictims = getLiteral(victimNode, CDM.number);
-  const nationality = getLiteral(victimNode, CDM.nationality);
-  const victimGender = getLiteral(victimNode, CDM.gender);
-  const victimAge = getLiteral(victimNode, CDM.age);
-  const groupNationalities = getLiteral(victimNode, CDM.groupNationalities);
-  const groupGenders = getLiteral(victimNode, CDM.groupGenders);
-  const groupAges = getLiteral(victimNode, CDM.groupAges);
+  data.gps = data.latitude && data.longitude ? `${data.latitude}, ${data.longitude}` : "";
+  return { data, format };
+}
 
-  const country = getLiteral(locationNode, CDM.country);
-  const state = getLiteral(locationNode, CDM.state);
-  const town = getLiteral(locationNode, CDM.town);
-  const village = getLiteral(locationNode, CDM.village);
-  const latitude = getLiteral(locationNode, CDM.latitude);
-  const longitude = getLiteral(locationNode, CDM.longitude);
-  const locationId = getLiteral(locationNode, CDM.locationId);
-  const locationName = getLiteral(locationNode, CDM.locationName);
-  const locationType = getLiteral(locationNode, CDM.locationType);
-
-  const situationDescription = getLiteral(situationNode, CDM.description);
-  const accommodation = getLiteral(situationNode, CDM.accommodation);
- const accommodationNeeds = getLiteral(situationNode, CDM.accommodationNeeds);
-  const needsDescription = getLiteral(situationNode, CDM.needsDescription);
-  const captivityStatus = getLiteral(situationNode, CDM.captivityStatus);
-  const helpReasons = getLiteral(situationNode, CDM.helpReasons);
-
-  const extraInfo = getLiteral(situationNode, CDM.extraInfo);
-  const contactPhoneSelf = getLiteral(situationNode, CDM.contactPhoneSelf);
-  const contactPhoneTrusted = getLiteral(situationNode, CDM.contactPhoneTrusted);
-  const contactMessenger = getLiteral(situationNode, CDM.contactMessenger);
-  const contactOtherHandles = getLiteral(situationNode, CDM.contactOtherHandles);
-  const contactRequest = getLiteral(situationNode, CDM.contactRequest);
-     const CaptivityDetail = getLiteral(situationNode, CDM.CaptivityDetail);
-   //const Needs=getLiteral(situationNode,CDM.needs);
-
-  const evidenceUrls = getLiteral(situationNode, EVIDENCE_URLS_PRED);
-
-  const gps = latitude && longitude ? `${latitude}, ${longitude}` : "";
-
-  return {
-    recordId,
-    recordDate,
-    victimId,
-    victimCategory,
-    numberOfVictims,
-    nationality,
-    victimGender,
-    victimAge,
-    groupNationalities,
-    groupGenders,
-    groupAges,
-    country,
-    state,
-    town,
-    village,
-    latitude,
-    longitude,
-    locationId,
-    locationName,
-    locationType,
-    situationDescription,
-    accommodation,
-    accommodationNeeds,
-    needsDescription,
-    captivityStatus,
-    CaptivityDetail,
-    helpReasons,
-    extraInfo,
-    contactPhoneSelf,
-    contactPhoneTrusted,
-    contactMessenger,
-    contactOtherHandles,
-    contactRequest,
-    gps,
-    evidenceUrls,
-     
-
-    // Updated fields returned
-    trauma: getLiteral(situationNode, CDM.trauma),
-    healthStatus: getLiteral(situationNode, CDM.healthStatus),
-  };
+// Rewrites a record saved by an earlier version of the app in the central CDM
+// format, at the same URL, so its access rules stay as they are. If the old
+// record does not pass validation, it is left unchanged and can still be read.
+export async function upgradeEmergencyRecord(podBaseUrl: string): Promise<boolean> {
+  const loaded = await loadEmergencyRecordFromUrl(`${podBaseUrl}${EMERGENCY_FILE}`);
+  if (!loaded || loaded.format !== "legacy") return false;
+  await saveEmergencyData(podBaseUrl, loaded.data);
+  return true;
 }
 
 export async function saveNgoList(

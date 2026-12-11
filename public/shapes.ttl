@@ -1,103 +1,123 @@
 @prefix sh: <http://www.w3.org/ns/shacl#> .
-@prefix hds: <http://example.org/hds#> .
+@prefix hds: <https://vodan-development.github.io/HDS-Centralized-Common-Data-Model/hds-cdm.ttl#> .
+@prefix ed: <https://vodan-development.github.io/Emergency-Diary/ed-cdm.ttl#> .
+@prefix edsh: <https://vodan-development.github.io/Emergency-Diary/shapes.ttl#> .
+@prefix schema: <http://schema.org/> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
-@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 
 ###############################
-# SHACL Shapes for Validation
+# Emergency Diary SHACL shapes
 ###############################
+# Checked on every save, together with the central CDM's own shapes
+# (public/hds/hds-cdm-shapes.ttl). The central shapes check value types only;
+# these add what the Emergency Diary form requires.
 
 # Record Shape
-hds:RecordShape a sh:NodeShape ;
+edsh:RecordShape a sh:NodeShape ;
     sh:targetClass hds:Record ;
     sh:property [
-        sh:path hds:id ;
+        sh:path dcterms:identifier ;
         sh:minCount 1 ;
         sh:datatype xsd:string ;
         sh:message "Record must have an ID." ;
     ] ;
     sh:property [
-        sh:path hds:updatedAt ;
+        sh:path dcterms:modified ;
         sh:minCount 1 ;
         sh:datatype xsd:dateTime ;
         sh:message "Record must have a valid updated timestamp (xsd:dateTime)." ;
+    ] ;
+    sh:property [
+        sh:path hds:describesIncident ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:class hds:Incident ;
+        sh:message "Record must describe one situation." ;
     ] .
 
-# Age is optional and nonnegative; no documented upper age or group-size limit.
-# Victim Shape
-hds:VictimShape a sh:NodeShape ;
-    sh:targetClass hds:Victim ;
+# Situation Shape (the record's hds:Incident)
+edsh:SituationShape a sh:NodeShape ;
+    sh:targetClass hds:Incident ;
     sh:property [
-        sh:path hds:category ;
+        sh:path hds:involves ;
         sh:minCount 1 ;
-        sh:datatype xsd:string ;
-        sh:in ("Individual" "Group") ;
+        sh:maxCount 1 ;
+        sh:or ( [ sh:class hds:Person ] [ sh:class hds:VictimGroup ] ) ;
         sh:message "Category must be Individual or Group." ;
     ] ;
     sh:property [
-        sh:path hds:age ;
+        sh:path hds:victimCount ;
+        sh:minCount 1 ;
         sh:datatype xsd:integer ;
-        sh:minInclusive 0 ;
-        sh:message "Age must be a nonnegative integer." ;
+        sh:minInclusive 1 ;
+        sh:message "Number of victims must be a positive integer." ;
     ] ;
     sh:property [
-        sh:path hds:gender ;
+        sh:path hds:hasLocation ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:class hds:LocationAssertion ;
+        sh:message "Record must have one location." ;
+    ] ;
+    sh:property [
+        sh:path ed:captivityStatus ;
+        sh:in ("Yes" "No") ;
+        sh:minCount 1 ;
         sh:datatype xsd:string ;
-        sh:in ("Female" "Male" "Other" "Prefer not to say") ;
-        sh:message "Gender must be one of the form's available choices." ;
-    ] ;
+        sh:message "Captivity status must be Yes or No." ;
+    ] .
+
+# Age is optional and nonnegative; no documented upper age or group-size limit.
+# Victim Shape (an hds:Person for an individual, an hds:VictimGroup for a group)
+edsh:VictimShape a sh:NodeShape ;
+    sh:targetClass hds:Person, hds:VictimGroup ;
     sh:property [
-        sh:path hds:victimId ;
+        sh:path dcterms:identifier ;
         sh:minCount 1 ;
         sh:datatype xsd:string ;
         sh:message "Victim must have an ID." ;
     ] ;
     sh:property [
-        sh:path hds:number ;
-        sh:minCount 1 ;
+        sh:path ed:age ;
         sh:datatype xsd:integer ;
-        sh:minInclusive 1 ;
-        sh:message "Number of victims must be a positive integer." ;
+        sh:minInclusive 0 ;
+        sh:message "Age must be a nonnegative integer." ;
+    ] ;
+    sh:property [
+        sh:path ed:gender ;
+        sh:datatype xsd:string ;
+        sh:in ("Female" "Male" "Other" "Prefer not to say") ;
+        sh:message "Gender must be one of the form's available choices." ;
     ] .
 
 # Location Shape
-hds:LocationShape a sh:NodeShape ;
-    sh:targetClass hds:Location ;
+edsh:LocationShape a sh:NodeShape ;
+    sh:targetClass hds:LocationAssertion ;
     sh:property [
-        sh:path hds:latitude ;
+        sh:path schema:latitude ;
         sh:datatype xsd:decimal ;
         sh:minInclusive -90 ;
         sh:maxInclusive 90 ;
         sh:message "Latitude must be a decimal between -90 and 90." ;
     ] ;
     sh:property [
-        sh:path hds:longitude ;
+        sh:path schema:longitude ;
         sh:datatype xsd:decimal ;
         sh:minInclusive -180 ;
         sh:maxInclusive 180 ;
         sh:message "Longitude must be a decimal between -180 and 180." ;
     ] ;
     sh:property [
-        sh:path hds:country ;
+        sh:path schema:addressCountry ;
         sh:minCount 1 ;
         sh:datatype xsd:string ;
         sh:message "Country is required." ;
     ] ;
     sh:property [
-        sh:path hds:locationType ;
+        sh:path ed:campType ;
         sh:in ("Refugee/IDP camp" "Human Trafficking/Smuggling camp") ;
         sh:minCount 1 ;
         sh:datatype xsd:string ;
         sh:message "Location type must be one of the form's available choices." ;
-    ] .
-
-# Situation Shape
-hds:SituationShape a sh:NodeShape ;
-    sh:targetClass hds:Situation ;
-    sh:property [
-        sh:path hds:captivityStatus ;
-        sh:in ("Yes" "No") ;
-        sh:minCount 1 ;
-        sh:datatype xsd:string ;
-        sh:message "Captivity status must be Yes or No." ;
     ] .

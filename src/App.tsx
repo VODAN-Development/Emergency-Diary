@@ -9,8 +9,10 @@ import {
   loadNgoList,
   ensureEvidenceUrlsPresent,
   mergeEvidenceUrls,
+  upgradeEmergencyRecord,
 } from "./solidDatanew";
-import { loadOntology, getOntologyStore } from "./cdmnew";
+import { loadOntology, getOntologyStore } from "./ontologyLoader";
+import { CLASSES, DCTERMS, ED, FIELDS, HDS, LINKS, SCHEMA, VICTIM_CLASSES, type RecordNode } from "./cdmTerms";
 import type { EmergencyData } from "./solidDatanew";
 import * as $rdf from "rdflib";
 
@@ -114,69 +116,53 @@ type CdmDocs = {
 };
 
 const RDFS_NS = "http://www.w3.org/2000/01/rdf-schema#";
-const CDM_NS = "http://example.org/hds#"; // same namespace as public/cdm_sord.ttl
+
+// Terms from outside the CDM files that records reuse, described here because
+// their own vocabularies are not loaded.
+const REUSED_TERM_DOCS: Record<string, string> = {
+  [DCTERMS + "identifier"]: "An identifier: REC-, VIC- or LOC- followed by a timestamp.",
+  [DCTERMS + "modified"]: "The date the record was last saved.",
+  [DCTERMS + "description"]: "A free-text description of the current situation.",
+  [SCHEMA + "addressCountry"]: "The country where the victim is now.",
+  [SCHEMA + "addressRegion"]: "The state or region where the victim is now.",
+  [SCHEMA + "addressLocality"]: "The town or city where the victim is now.",
+  [SCHEMA + "latitude"]: "GPS latitude in decimal degrees, only if the refugee shares their position.",
+  [SCHEMA + "longitude"]: "GPS longitude in decimal degrees, only if the refugee shares their position.",
+  [RDFS_NS + "label"]: "The name of the place, for example the name of a camp.",
+};
+
+function prefixedName(iri: string): string {
+  for (const [prefix, ns] of [["hds", HDS], ["ed", ED], ["schema", SCHEMA], ["dcterms", DCTERMS], ["rdfs", RDFS_NS]]) {
+    if (iri.startsWith(ns)) return `${prefix}:${iri.slice(ns.length)}`;
+  }
+  return iri;
+}
 
 function buildCdmDocsFromStore(store: $rdf.IndexedFormula): CdmDocs {
   const RDFS_LABEL = $rdf.sym(RDFS_NS + "label");
   const RDFS_COMMENT = $rdf.sym(RDFS_NS + "comment");
 
-  
-
-  function getDoc(localName: string): CdmTermDoc {
-    const subject = $rdf.sym(CDM_NS + localName);
+  function getDoc(iri: string): CdmTermDoc {
+    const subject = $rdf.sym(iri);
     const labelNode = store.any(subject, RDFS_LABEL, null);
     const commentNode = store.any(subject, RDFS_COMMENT, null);
-
+    const localName = prefixedName(iri);
     const label = labelNode ? (labelNode.value as string) : localName;
-    const comment = commentNode ? (commentNode.value as string) : "";
+    const comment = commentNode ? (commentNode.value as string) : (REUSED_TERM_DOCS[iri] ?? "");
     return { localName, label, comment };
   }
 
-  return {
-    classes: ["Record", "Victim", "Location", "Situation"].map(getDoc),
-    record: ["id", "updatedAt"].map(getDoc),
-    victim: [
-      "victimId",
-      "category",
-      "number",
-      "nationality",
-      "gender",
-      "age",
-      "groupGenders",
-      "groupAges",
-      "groupNationalities",
-    ].map(getDoc),
-    location: [
-      "country",
-      "state",
-      "town",
-      "village",
-      "latitude",
-      "longitude",
-      "locationId",
-      "locationName",
-      "locationType",
-    ].map(getDoc),
-    situation: [
-      "description",
-      "accommodation",
-      "accommodationNeeds",
-      "needsDescription",
-      "captivityStatus",
+  const fieldsOf = (node: RecordNode) => [
+    ...new Set(Object.values(FIELDS).filter((t) => t.node === node).map((t) => t.predicate)),
+  ];
 
-      //=============================
-      "CaptivityDetail",
-      "trauma",        // NEW: Visible injuries
-      "healthStatus",   // NEW: Health condition
-      //=============================
-      "helpReasons",
-      "extraInfo",
-      "contactPhoneSelf",
-      "contactPhoneTrusted",
-      "contactMessenger",
-      "contactOtherHandles",
-      "contactRequest",
-    ].map(getDoc),
+  return {
+    classes: [CLASSES.record, CLASSES.situation, VICTIM_CLASSES.Individual,
+      VICTIM_CLASSES.Group, CLASSES.location].map(getDoc),
+    record: [LINKS.describesIncident, ...fieldsOf("record")].map(getDoc),
+    victim: [LINKS.actorType, ...fieldsOf("victim"), LINKS.groupSize].map(getDoc),
+    location: [LINKS.locationType, ...fieldsOf("location")].map(getDoc),
+    situation: [LINKS.involves, LINKS.hasLocation, ...fieldsOf("situation")].map(getDoc),
   };
 }
 
@@ -988,6 +974,13 @@ setEmergencyData((prev) => ({
           migrationMessage = migration.message;
         } catch (err) {
           console.error("Error migrating legacy public data", err);
+        }
+        // Records saved before the central CDM was adopted are rewritten in
+        // place; if one does not pass validation it stays as it is.
+        try {
+          await upgradeEmergencyRecord(podBaseUrl);
+        } catch (err) {
+          console.warn("Could not convert the record to the central CDM", err);
         }
       }
 
@@ -3795,7 +3788,7 @@ setEmergencyData((prev) => ({
                   <ul style={{ fontSize: 14, marginTop: 4, marginBottom: 8 }}>
                     {cdmDocs.classes.map((t) => (
                       <li key={t.localName}>
-                        <strong>{`hds:${t.localName}`}</strong> –{" "}
+                        <strong>{t.localName}</strong> –{" "}
                         {t.comment || t.label}
                       </li>
                     ))}
@@ -3805,7 +3798,7 @@ setEmergencyData((prev) => ({
                   <ul style={{ fontSize: 14, marginTop: 4, marginBottom: 8 }}>
                     {cdmDocs.record.map((t) => (
                       <li key={t.localName}>
-                        <strong>{`hds:${t.localName}`}</strong> –{" "}
+                        <strong>{t.localName}</strong> –{" "}
                         {t.comment || t.label}
                       </li>
                     ))}
@@ -3815,7 +3808,7 @@ setEmergencyData((prev) => ({
                   <ul style={{ fontSize: 14, marginTop: 4, marginBottom: 8 }}>
                     {cdmDocs.victim.map((t) => (
                       <li key={t.localName}>
-                        <strong>{`hds:${t.localName}`}</strong> –{" "}
+                        <strong>{t.localName}</strong> –{" "}
                         {t.comment || t.label}
                       </li>
                     ))}
@@ -3825,7 +3818,7 @@ setEmergencyData((prev) => ({
                   <ul style={{ fontSize: 14, marginTop: 4, marginBottom: 8 }}>
                     {cdmDocs.location.map((t) => (
                       <li key={t.localName}>
-                        <strong>{`hds:${t.localName}`}</strong> –{" "}
+                        <strong>{t.localName}</strong> –{" "}
                         {t.comment || t.label}
                       </li>
                     ))}
@@ -3837,7 +3830,7 @@ setEmergencyData((prev) => ({
                   <ul style={{ fontSize: 14, marginTop: 4, marginBottom: 0 }}>
                     {cdmDocs.situation.map((t) => (
                       <li key={t.localName}>
-                        <strong>{`hds:${t.localName}`}</strong> –{" "}
+                        <strong>{t.localName}</strong> –{" "}
                         {t.comment || t.label}
                       </li>
                     ))}

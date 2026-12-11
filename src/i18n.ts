@@ -563,8 +563,8 @@ export const ngoStrings = {
     ti: "CDM Ontology documentation",
   },
   cdmDocsIntro: {
-    en: "The terms below are loaded directly from the CDM ontology (cdm_sord.ttl). Use these property names when writing SPARQL queries against refugees' emergency data.",
-    ti: "The terms below are loaded directly from the CDM ontology (cdm_sord.ttl). Use these property names when writing SPARQL queries against refugees' emergency data.",
+    en: "Records use the HDS Centralized Common Data Model (hds:) and the Emergency Diary extension (ed:). The terms below are loaded from hds-cdm.ttl and ed-cdm.ttl. Use them when writing SPARQL queries against refugees' emergency data.",
+    ti: "Records use the HDS Centralized Common Data Model (hds:) and the Emergency Diary extension (ed:). The terms below are loaded from hds-cdm.ttl and ed-cdm.ttl. Use them when writing SPARQL queries against refugees' emergency data.",
   },
   loadingCdm: {
     en: "Loading CDM documentation…",

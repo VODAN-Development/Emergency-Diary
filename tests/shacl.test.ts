@@ -15,8 +15,11 @@ vi.mock('rdf-validate-shacl', async (importOriginal) => {
   } };
 });
 import { saveEmergencyData, loadEmergencyData, type EmergencyData } from '../src/solidDatanew';
+import { FIELDS } from '../src/cdmTerms';
 
-const shapes = readFileSync(new URL('../public/shapes.ttl', import.meta.url), 'utf8');
+const read = (path: string) => readFileSync(new URL(`../public${path}`, import.meta.url), 'utf8');
+const files: Record<string, string> = Object.fromEntries(
+  ['/shapes.ttl', '/hds/hds-cdm-shapes.ttl', '/hds/hds-cdm.ttl'].map((path) => [path, read(path)]));
 const pod = 'https://example.test/pod/';
 const valid = (): EmergencyData => ({
   recordId: 'REC-1', recordDate: '2026-11-12', victimId: 'VIC-1',
@@ -29,7 +32,7 @@ beforeEach(() => {
   mocks.validatorError = false;
   mocks.upload.mockReset().mockResolvedValue(new Response('', { status: 200 }));
   vi.stubGlobal('window', { location: { origin: 'https://diary.test' } });
-  vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(shapes)));
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async (path: string) => new Response(files[path], { status: files[path] ? 200 : 404 })));
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -49,12 +52,12 @@ describe('PR1-2 SHACL save gate', () => {
     expect(request.method).toBe('PUT');
     const graph = rdf.graph();
     rdf.parse(request.body, graph, fileUrl, 'text/turtle');
-    for (const [node, property, datatype] of [
-      ['record', 'updatedAt', 'dateTime'], ['victim', 'number', 'integer'],
-      ['victim', 'age', 'integer'], ['location', 'latitude', 'decimal'],
-      ['location', 'longitude', 'decimal'],
-    ]) {
-      const literal = graph.any(rdf.sym(`${fileUrl}#${node}`), rdf.sym(`http://example.org/hds#${property}`)) as rdf.Literal;
+    for (const [field, datatype] of [
+      ['recordDate', 'dateTime'], ['numberOfVictims', 'integer'],
+      ['victimAge', 'integer'], ['latitude', 'decimal'], ['longitude', 'decimal'],
+    ] as const) {
+      const term = FIELDS[field];
+      const literal = graph.any(rdf.sym(`${fileUrl}#${term.node}`), rdf.sym(term.predicate)) as rdf.Literal;
       expect(literal.datatype.value).toBe(`http://www.w3.org/2001/XMLSchema#${datatype}`);
     }
     mocks.upload.mockResolvedValueOnce(new Response(request.body));
@@ -103,7 +106,7 @@ describe('PR1-2 SHACL save gate', () => {
     expect(mocks.upload).not.toHaveBeenCalled();
   });
   it('blocks a missing shapes response', async () => {
-    vi.mocked(fetch).mockResolvedValue(new Response('', { status: 404 }));
+    vi.mocked(fetch).mockImplementation(async () => new Response('', { status: 404 }));
     await rejected(valid(), 'Could not load SHACL shapes: 404');
   });
   it('blocks a network failure loading shapes', async () => {
@@ -111,11 +114,11 @@ describe('PR1-2 SHACL save gate', () => {
     await rejected(valid(), 'Network unavailable');
   });
   it('blocks malformed Turtle shapes', async () => {
-    vi.mocked(fetch).mockResolvedValue(new Response('@prefix broken'));
+    vi.mocked(fetch).mockImplementation(async () => new Response('@prefix broken'));
     await rejected(valid(), 'Could not parse SHACL shapes');
   });
   it('blocks empty shapes', async () => {
-    vi.mocked(fetch).mockResolvedValue(new Response(''));
+    vi.mocked(fetch).mockImplementation(async () => new Response(''));
     await rejected(valid(), 'Missing SHACL shape');
   });
   it('blocks validator errors', async () => {
