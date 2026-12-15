@@ -35,17 +35,31 @@ export const loginStrings = {
     en: "You are not logged in.",
     ti: "ኣይኣተኹምን ዘለኹም",
   },
-  logInAs: {
-    en: "Log in as:",
-    ti: "ከምዚ እቶ፡",
+  btnLogin: {
+    en: "Log in",
+    ti: "እቶ", // ti: unverified, needs native-speaker check
   },
-  btnRefugee: {
-    en: "My Secure Data Place",
-    ti: "ናተይ ውሑስ ማዕኸን መረዳእታ",
+  // Consent and disclaimer: English and Tigrinya from
+  // "Consent and Disclaimer Emergency Diary.docx".
+  consentTitle: {
+    en: "Consent",
+    ti: "ፍቃድ",
   },
-  btnNgo: {
-    en: "Support Organisation",
-    ti: "ሓጋዚ ትካል",
+  consentText: {
+    en: "By using this application, you agree to share information only if you choose. Your data will stay in your personal Solid Pod storage. Participation is voluntary and will not affect your access to services or support.",
+    ti: "ነዚ ኣፕሊኬሽን እዚ ብምጥቃም ሓበሬታ ክተካፍሉ ምስ እትመርጽ ጥራይ ኢኹም ትሰማምዑ። ሓበሬታኹም ኣብ ውልቃዊ መኽዘን ሶሊድ ፖድ ክዕቀብ እዩ። ተሳትፎ ብወለንታ ዝፍጸም ኮይኑ ኣብዚ ምስታፍ ነቲ ዝነበረ ግልጋሎት ወይ ደገፍ ኣይጸልዎን።",
+  },
+  disclaimerTitle: {
+    en: "Disclaimer",
+    ti: "መተሓሳሰቢ",
+  },
+  disclaimerText: {
+    en: "This application is a research tool, not an official registration or service. It is designed to improve privacy and data control. Using this app does not change your legal status or access to humanitarian aid.",
+    ti: "እዚ ኣፕሊኬሽን እዚ መጽናዕታዊ መሳርሒ እምበር ወግዓዊ ምዝገባ ወይ ግልጋሎት ኣይኮነን። ብሕታዊነትን ምቁጽጻር ሓበሬታን ንምምሕያሽ ዝተዳለወ እዩ። ነዚ ኣፕሊኬሽን ምጥቃም ሕጋዊ ኩነታት ወይ ንሰብኣዊ ሓገዝ ንምርካብ ዝሕግዝ ወይ ዝኽልክል ኣይኮነን።",
+  },
+  consentCheckbox: {
+    en: "I have read and agree to the consent and disclaimer above.",
+    ti: "ነቲ ኣብ ላዕሊ ዘሎ ፍቃድን መተሓሳሰቢን ኣንቢበ ይሰማማዕ እየ።", // ti: unverified, needs native-speaker check
   },
   footer: {
     en: "To ask help, you can store your emergency data in your Solid Pod, and you choose which organisation may access it, to give you support.",
@@ -276,6 +290,31 @@ export const dashboardStrings = {
   },
   addNewNgo: { en: "Add new NGO", ti: "ሓዱሽ ዘይመንግስታዊ ትካል ወስኽ/ኺ" },
   addNgo: { en: "Add NGO", ti: "ዘይመንግስታዊ ትካል ወስኽ" },
+  // PR1-1 texts. Tigrinya below is unverified and needs a native-speaker check.
+  chooseVerifiedNgo: {
+    en: "Choose a verified NGO…",
+    ti: "ዝተረጋገጸ ዘይመንግስታዊ ትካል ምረጽ…", // ti: unverified, needs native-speaker check
+  },
+  noVerifiedNgos: {
+    en: "No verified NGOs are available right now.",
+    ti: "ሕጂ ዝተረጋገጸ ዘይመንግስታዊ ትካል የለን።", // ti: unverified, needs native-speaker check
+  },
+  allVerifiedNgosAdded: {
+    en: "All verified NGOs are already in your list.",
+    ti: "ኩሎም ዝተረጋገጹ ዘይመንግስታዊ ትካላት ኣብ ዝርዝርካ ኣለዉ።", // ti: unverified, needs native-speaker check
+  },
+  verifiedNgoListUnavailable: {
+    en: "The list of verified NGOs could not be loaded, so no NGO can be added or granted access right now.",
+    ti: "ዝርዝር ዝተረጋገጹ ዘይመንግስታዊ ትካላት ክጽዓን ኣይከኣለን፣ ስለዚ ሕጂ ዝኾነ ትካል ክውሰኽ ወይ ተበጻሕነት ፍቓድ ክወሃቦ ኣይከኣልን።", // ti: unverified, needs native-speaker check
+  },
+  notVerifiedNgo: {
+    en: "Not verified: you can revoke access or remove it, but not grant access.",
+    ti: "ዘይተረጋገጸ፡ ተበጻሕነት ፍቓድ ክትከልክል ወይ ካብ ዝርዝርካ ከተወግዶ ትኽእል ኢኻ፣ ፍቓድ ግን ክትህቦ ኣይትኽእልን።", // ti: unverified, needs native-speaker check
+  },
+  notVerifiedHasAccess: {
+    en: "Not verified, but still has access from an earlier grant. Consider revoking it.",
+    ti: "ዘይተረጋገጸ፡ ግን ካብ ዝሓለፈ ፍቓድ ተበጻሕነት ኣለዎ። ፍቓዱ ክትከልክል ሕሰብ።", // ti: unverified, needs native-speaker check
+  },
   selectAll: { en: "Select All", ti: "ኩሎም ምረጽ/ጺ" },
   deselectAll: { en: "Deselect All", ti: "ኩሎም ኣይትምረጽ/ጺ" },
   deleteSelectedNgos: {
@@ -320,6 +359,26 @@ export const dashboardStrings = {
   ngoViewedYourData: {
     en: "This NGO has viewed your data",
     ti: "እዚ ዘይመንግስታዊ ትካል እዚ መረዳእታኻ ሪእዎ ኣሎ",
+  },
+  lastSuccessfulRead: {
+    en: "Last successful read:",
+    ti: "Last successful read:",
+  },
+  oldRecordResultUnknown: {
+    en: "Old record, result unknown",
+    ti: "Old record, result unknown",
+  },
+  failedReadAttempts: {
+    en: "Failed read attempts:",
+    ti: "Failed read attempts:",
+  },
+  accessGivenOn: {
+    en: "Access given:",
+    ti: "Access given:",
+  },
+  accessRemovedOn: {
+    en: "Access removed:",
+    ti: "Access removed:",
   },
   couldNotGrantAccessFor: {
     en: "Could not grant access for:",
@@ -482,13 +541,30 @@ export const ngoStrings = {
   refugeeWebId: { en: "Refugee WebID:", ti: "Refugee WebID:" },
   emergencyFile: { en: "Emergency file:", ti: "Emergency file:" },
   grantedAt: { en: "Granted at:", ti: "Granted at:" },
+  // TODO: Tigrinya translation needed for the four grant statuses below
+  grantReadable: {
+    en: "✓ Record can be read",
+    ti: "✓ Record can be read",
+  },
+  grantNoAccess: {
+    en: "✗ Failed: no access now (the refugee may have revoked it)",
+    ti: "✗ Failed: no access now (the refugee may have revoked it)",
+  },
+  grantMissing: {
+    en: "✗ Failed: the record was not found",
+    ti: "✗ Failed: the record was not found",
+  },
+  grantCheckFailed: {
+    en: "✗ Failed: the record could not be checked",
+    ti: "✗ Failed: the record could not be checked",
+  },
   cdmDocsTitle: {
     en: "CDM Ontology documentation",
     ti: "CDM Ontology documentation",
   },
   cdmDocsIntro: {
-    en: "The terms below are loaded directly from the CDM ontology (cdm_sord.ttl). Use these property names when writing SPARQL queries against refugees' emergency data.",
-    ti: "The terms below are loaded directly from the CDM ontology (cdm_sord.ttl). Use these property names when writing SPARQL queries against refugees' emergency data.",
+    en: "Records use the HDS Centralized Common Data Model (hds:) and the Emergency Diary extension (ed:). The terms below are loaded from hds-cdm.ttl and ed-cdm.ttl. Use them when writing SPARQL queries against refugees' emergency data.",
+    ti: "Records use the HDS Centralized Common Data Model (hds:) and the Emergency Diary extension (ed:). The terms below are loaded from hds-cdm.ttl and ed-cdm.ttl. Use them when writing SPARQL queries against refugees' emergency data.",
   },
   loadingCdm: {
     en: "Loading CDM documentation…",
